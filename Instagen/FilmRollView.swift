@@ -1,0 +1,662 @@
+//
+//  FilmRollView.swift
+//  InstagenFilm
+//
+//  The roll library: every shot on the roll, with its development
+//  state. Development is background work (DevelopmentQueue), so this
+//  is where the user watches it happen - queued, developing with
+//  progress and elapsed time, developed, or failed. Tapping a shot
+//  opens the full-page viewer (FilmShotViewer): Share, Delete, and
+//  Re-develop on a different stock (the DNG negative is kept, so a
+//  shot can be printed again on another emulsion). Developed prints
+//  save themselves to Photos - there is no save button anywhere.
+//
+//  Presented full-page from the camera screen's roll button (the
+//  camera session stops while it is up); the X in the toolbar is
+//  the way back - a full-screen cover has no swipe-to-dismiss.
+//  Reads the store and lab from the environment (injected at the
+//  app root in InstagenFilmApp).
+//
+
+import SwiftUI
+import ImageIO
+import UIKit
+import UIKit
+
+struct FilmRollView: View {
+    @EnvironmentObject private var store: FilmRollStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedShotID: UUID?
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 2),
+        GridItem(.flexible(), spacing: 2),
+        GridItem(.flexible(), spacing: 2),
+    ]
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if store.shots.isEmpty {
+                    ContentUnavailableView {
+                        Label("No film yet", systemImage: "film")
+                    } description: {
+                        Text("Shots you take appear here and develop automatically.")
+                    }
+                } else {
+                    ScrollView {
+                        LazyVGrid(columns: columns, spacing: 2) {
+                            ForEach(store.shots) { shot in
+                                FilmShotCell(shot: shot)
+                                    .onTapGesture { selectedShotID = shot.id }
+                            }
+                        }
+                        .padding(2)
+                    }
+                }
+            }
+            .background(Color.black)
+            .navigationTitle("Film Roll")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbar {
+                // The way back to the camera. The roll used to be
+                // a sheet with a swipe-down escape; as a full-page
+                // cover it needs its own close button, in the same
+                // chrome as the viewer's (2026-12-17 - the first
+                // full-page build shipped without one and trapped
+                // Jared in the gallery).
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Close", systemImage: "xmark") {
+                        dismiss()
+                    }
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(.white)
+                }
+            }
+            .fullScreenCover(item: selectedShotBinding) { shot in
+                FilmShotViewer(shotIDs: store.shots.map(\.id),
+                               initialShotID: shot.id)
+            }
+        }
+    }
+
+    /// FilmShot is not Hashable-for-presentation friendly across
+    /// mutations, so present by id and let the viewer observe the
+    /// store.
+    private var selectedShotBinding: Binding<FilmShot?> {
+        Binding(
+            get: { selectedShotID.flatMap { store.shot(id: $0) } },
+            set: { selectedShotID = $0?.id }
+        )
+    }
+}
+
+// MARK: - Grid cell
+
+private struct FilmShotCell: View {
+    let shot: FilmShot
+    @EnvironmentObject private var store: FilmRollStore
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            // The cell's size comes from a clear 2:3 spacer; the
+            // photo fills it as an overlay and is clipped to it.
+            // (The old arrangement put aspectRatio(.fill) on the
+            // image itself: a landscape print sized the view by
+            // its own aspect, overflowed its column and slid
+            // beneath the neighbouring cells.)
+            Color.clear
+                .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                .overlay {
+                    FilmFileImage(url: displayURL, maxPixelSize: 600)
+                }
+                .clipped()
+
+            switch shot.state {
+            case .queued:
+                stateBadge(icon: "clock", text: "Queued")
+            case .developing(let progress):
+                VStack(alignment: .leading, spacing: 3) {
+                    ProgressView(value: progress)
+                        .tint(.white)
+                    HStack(spacing: 4) {
+                        Image(systemName: "flask")
+                        Text("Developing \(Int(progress * 100))%")
+                        if let started = shot.developmentStartedAt {
+                            ElapsedLabel(since: started)
+                        }
+                    }
+                    .font(.caption2.weight(.semibold))
+                }
+                .padding(6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.black.opacity(0.55))
+            case .developed:
+                stateBadge(icon: nil, text: shot.stockID.displayName)
+            case .failed:
+                stateBadge(icon: "exclamationmark.triangle", text: "Failed")
+            }
+        }
+        .background(Color.white.opacity(0.05))
+    }
+
+    /// Developed print if we have one, else the preview thumbnail of
+    /// the undeveloped companion.
+    private var displayURL: URL? {
+        if let developed = shot.developedFilename {
+            return store.url(for: developed)
+        }
+        return store.url(for: shot.previewFilename)
+    }
+
+    @ViewBuilder
+    private func stateBadge(icon: String?, text: String) -> some View {
+        HStack(spacing: 4) {
+            if let icon { Image(systemName: icon) }
+            Text(text)
+        }
+        .font(.caption2.weight(.semibold))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(Color.black.opacity(0.55))
+        .padding(6)
+    }
+}
+
+
+/// Live elapsed-time label (mm:ss) for a developing shot.
+/// Internal rather than private: the viewer's page
+/// (FilmShotViewer.swift) shows it too.
+struct ElapsedLabel: View {
+    let since: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: since, by: 1)) { context in
+            let elapsed = max(0, context.date.timeIntervalSince(since))
+            Text(String(format: "%d:%02d", Int(elapsed) / 60, Int(elapsed) % 60))
+                .monospacedDigit()
+        }
+    }
+}
+
+/// Loads a JPEG from a file URL, downsampled via ImageIO (the
+/// developed prints are full-resolution; the grid must not decode
+/// them whole). Internal rather than private: the camera footer's
+/// roll button loads its thumbnail through the same path.
+struct FilmFileImage: View {
+    let url: URL?
+    var maxPixelSize: Int = 1024
+
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Color.clear
+            }
+        }
+        .task(id: url) {
+            image = nil
+            guard let url else { return }
+            let size = maxPixelSize
+            image = await Task.detached(priority: .utility) {
+                Self.downsampledImage(at: url, maxPixelSize: size)
+            }.value
+        }
+    }
+
+    static func downsampledImage(at url: URL, maxPixelSize: Int) -> UIImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        return UIImage(cgImage: cgImage)
+    }
+}
+
+/// Minimal ZIP writer (STORED entries - the payloads are JPEG/PNG,
+/// already compressed). Enough to bundle a shot's debug files into the
+/// single item ShareLink can carry; no third-party dependency.
+enum ZipArchive {
+    static func write(entries: [(name: String, url: URL)], to destination: URL) -> Bool {
+        var out = Data()
+        var central = Data()
+        var offset: UInt32 = 0
+        for entry in entries {
+            guard let data = try? Data(contentsOf: entry.url) else { return false }
+            let name = Data(entry.name.utf8)
+            let crc = crc32(data)
+            let size = UInt32(data.count)
+            func u16(_ v: UInt16) -> Data { var x = v.littleEndian; return Data(bytes: &x, count: 2) }
+            func u32(_ v: UInt32) -> Data { var x = v.littleEndian; return Data(bytes: &x, count: 4) }
+            var local = Data()
+            local += u32(0x04034b50); local += u16(20); local += u16(0x0800)
+            local += u16(0) // stored
+            local += u16(0); local += u16(0) // time, date
+            local += u32(crc); local += u32(size); local += u32(size)
+            local += u16(UInt16(name.count)); local += u16(0)
+            local += name
+            out += local; out += data
+            var dir = Data()
+            dir += u32(0x02014b50); dir += u16(20); dir += u16(20); dir += u16(0x0800)
+            dir += u16(0); dir += u16(0); dir += u16(0)
+            dir += u32(crc); dir += u32(size); dir += u32(size)
+            dir += u16(UInt16(name.count)); dir += u16(0); dir += u16(0)
+            dir += u16(0); dir += u16(0); dir += u32(0); dir += u32(offset)
+            dir += name
+            central += dir
+            offset += UInt32(local.count + data.count)
+        }
+        var end = Data()
+        func u16(_ v: UInt16) -> Data { var x = v.littleEndian; return Data(bytes: &x, count: 2) }
+        func u32(_ v: UInt32) -> Data { var x = v.littleEndian; return Data(bytes: &x, count: 4) }
+        end += u32(0x06054b50); end += u16(0); end += u16(0)
+        end += u16(UInt16(entries.count)); end += u16(UInt16(entries.count))
+        end += u32(UInt32(central.count)); end += u32(offset); end += u16(0)
+        out += central; out += end
+        return (try? out.write(to: destination, options: .atomic)) != nil
+    }
+
+    private static func crc32(_ data: Data) -> UInt32 {
+        var table: [UInt32] = (0..<256).map { i in
+            var c = UInt32(i)
+            for _ in 0..<8 { c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1 }
+            return c
+        }
+        var crc: UInt32 = 0xFFFFFFFF
+        for byte in data {
+            crc = table[Int((crc ^ UInt32(byte)) & 0xFF)] ^ (crc >> 8)
+        }
+        return crc ^ 0xFFFFFFFF
+    }
+}
+
+/// Full-resolution zoomable image: pinch and double-tap zoom down to
+/// grain level. The image view is pre-scaled to FIT the viewer at zoom
+/// 1.0 (no initial zoom call to race layout), and UIScrollView only
+/// rasterizes the visible region while zooming. At print resolution
+/// (2688x4032) a single texture suffices; if prints go to full 48MP,
+/// swap the image view for a CATiledLayer-backed one.
+struct ZoomableImageView: UIViewRepresentable {
+    let url: URL?
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIScrollView {
+        let scroll = UIScrollView()
+        scroll.delegate = context.coordinator
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.showsVerticalScrollIndicator = false
+        scroll.backgroundColor = .clear
+        scroll.bouncesZoom = true
+        let imageView = UIImageView()
+        imageView.contentMode = .scaleAspectFit
+        // Ask for EDR rendering: when the loaded file carries an
+        // HDR gain map (the developed HDR master), the image view
+        // may render its highlights past SDR white on this
+        // display. SDR images are unaffected.
+        imageView.preferredImageDynamicRange = .high
+        imageView.isUserInteractionEnabled = true
+        scroll.addSubview(imageView)
+        context.coordinator.scrollView = scroll
+        context.coordinator.imageView = imageView
+        context.coordinator.observeBounds(of: scroll)
+        let doubleTap = UITapGestureRecognizer(target: context.coordinator,
+                                               action: #selector(Coordinator.handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        scroll.addGestureRecognizer(doubleTap)
+        return scroll
+    }
+
+    static func dismantleUIView(_ uiView: UIScrollView, coordinator: Coordinator) {
+        coordinator.stopObservingBounds()
+    }
+
+    func updateUIView(_ scroll: UIScrollView, context: Context) {
+        context.coordinator.layout(bounds: scroll.bounds.size)
+        guard context.coordinator.loadedURL != url else { return }
+        context.coordinator.loadedURL = url
+        guard let url else { return }
+        Task.detached(priority: .userInitiated) {
+            let image = UIImage(contentsOfFile: url.path)
+            await MainActor.run {
+                // No bounds passed: the fit must use the view's
+                // LIVE size when the image lands, not the size it
+                // had when the load started (the frame can change
+                // in between - the aspect state settling, the sheet
+                // finishing its presentation, a rotation).
+                context.coordinator.setImage(image)
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        weak var scrollView: UIScrollView?
+        weak var imageView: UIImageView?
+        var loadedURL: URL?
+        private var lastBounds: CGSize = .zero
+        private var fitScale: CGFloat = 1
+        private var boundsObservation: NSKeyValueObservation?
+
+        /// Re-run the fit whenever the scroll view's size actually
+        /// changes. SwiftUI does not reliably re-invoke updateUIView
+        /// for a pure frame change, and this view's frame changes
+        /// under it in normal use: the detail's aspect state settles
+        /// after the file header is read, and the viewer rotates.
+        /// Without this, a landscape print kept the fit computed
+        /// for the portrait startup frame - rendered oversized and
+        /// shoved down-left by the stale centering inset (Jared's
+        /// screenshots, 2026-12-17). Offset-only changes (scrolling)
+        /// reach layout() too, which ignores an unchanged size.
+        func observeBounds(of scroll: UIScrollView) {
+            boundsObservation = scroll.observe(\.bounds, options: [.new]) { view, _ in
+                // KVO delivers on the mutating thread (main here);
+                // hop to be safe before touching layout state.
+                DispatchQueue.main.async { [weak self] in
+                    self?.layout(bounds: view.bounds.size)
+                }
+            }
+        }
+
+        func stopObservingBounds() {
+            boundsObservation?.invalidate()
+            boundsObservation = nil
+        }
+
+        func setImage(_ image: UIImage?) {
+            imageView?.image = image
+            lastBounds = .zero // force a fresh layout at the current bounds
+            layout(bounds: scrollView?.bounds.size ?? .zero)
+        }
+
+        /// Computes the fit rect at zoom 1.0 and centers via contentInset.
+        /// Re-fits on bounds change only while the user is at fit zoom.
+        func layout(bounds: CGSize) {
+            guard let scrollView, let imageView, let image = imageView.image,
+                  bounds.width > 0, bounds.height > 0 else { return }
+            let atFit = abs(scrollView.zoomScale - scrollView.minimumZoomScale) < 0.01
+            if bounds != lastBounds {
+                if lastBounds == .zero || atFit {
+                    fitScale = min(bounds.width / image.size.width,
+                                   bounds.height / image.size.height)
+                    let display = CGSize(width: image.size.width * fitScale,
+                                         height: image.size.height * fitScale)
+                    imageView.frame = CGRect(origin: .zero, size: display)
+                    scrollView.contentSize = display
+                    scrollView.minimumZoomScale = 1
+                    // Absolute ceiling: ~12 screen points per image pixel.
+                    scrollView.maximumZoomScale = max(2, 12 / max(fitScale, 0.001))
+                    scrollView.setZoomScale(1, animated: false)
+                }
+                lastBounds = bounds
+            }
+            centerContent()
+        }
+
+        private func centerContent() {
+            guard let scrollView, let imageView else { return }
+            let bounds = scrollView.bounds.size
+            // bounds.size is the untransformed display size; frame would
+            // already include the zoom transform.
+            let content = CGSize(width: imageView.bounds.width * scrollView.zoomScale,
+                                 height: imageView.bounds.height * scrollView.zoomScale)
+            let x = max(0, (bounds.width - content.width) / 2)
+            let y = max(0, (bounds.height - content.height) / 2)
+            scrollView.contentInset = UIEdgeInsets(top: y, left: x, bottom: y, right: x)
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) { centerContent() }
+
+        @objc func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
+            guard let scrollView, let imageView else { return }
+            if scrollView.zoomScale > 1.05 {
+                scrollView.setZoomScale(1, animated: true)
+            } else {
+                let point = gesture.location(in: imageView)
+                let target = min(scrollView.maximumZoomScale, 6)
+                let size = CGSize(width: scrollView.bounds.width / target,
+                                  height: scrollView.bounds.height / target)
+                let rect = CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2,
+                                  width: size.width, height: size.height)
+                scrollView.zoom(to: rect, animated: true)
+            }
+        }
+    }
+}
+
+/// The Lab Controls values as editable doubles, shared by the
+/// per-shot panel and the global viewfinder sheet.
+struct LabControlsDraft: Equatable {
+    var exposure: Double = 1
+    var contrast: Double = 0.95
+    var lift: Double = 0.03
+    var gamma: Double = 2.2
+    var balR: Double = 1
+    var balG: Double = 1
+    var balB: Double = 1
+    var halation: Double = 1
+    var grain: Double = 1
+
+    init(stock: FilmStock, overrides: FilmOverrides?) {
+        exposure = Double(overrides?.exposureScale ?? 1)
+        contrast = Double(overrides?.paperContrast ?? stock.paperContrast)
+        lift = Double(overrides?.printLift ?? stock.printLift)
+        gamma = Double(overrides?.displayGamma ?? stock.displayGamma)
+        balR = Double(overrides?.balanceR ?? 1)
+        balG = Double(overrides?.balanceG ?? 1)
+        balB = Double(overrides?.balanceB ?? 1)
+        halation = Double(overrides?.halationStrength ?? 1)
+        grain = Double(overrides?.grainSize ?? 1)
+    }
+
+    func makeOverrides() -> FilmOverrides {
+        var o = FilmOverrides()
+        o.exposureScale = Float(exposure)
+        o.paperContrast = Float(contrast)
+        o.printLift = Float(lift)
+        o.displayGamma = Float(gamma)
+        o.balanceR = Float(balR)
+        o.balanceG = Float(balG)
+        o.balanceB = Float(balB)
+        o.halationStrength = Float(halation)
+        o.grainSize = Float(grain)
+        return o
+    }
+
+    /// Overrides containing ONLY the fields the user actually
+    /// moved away from the seed this draft was created with.
+    /// The full makeOverrides() writes every field absolutely -
+    /// including a paperContrast the user never touched, seeded
+    /// from the stock or a previous snapshot - and any non-nil
+    /// paperContrast makes the auto-print stage abstain from its
+    /// contrast solve (the user's grade is absolute). That is
+    /// the right rule for a DELIBERATE grade and the wrong one
+    /// for a seeded default: through Dec 16 the global sheet's
+    /// snapshot carried a seeded contrast 1.0 (written when only
+    /// the grain slider had moved), so every fresh capture
+    /// abstained and printed at the bare nominal grade - the
+    /// flat chaise print (bug #8). Writing only moved fields
+    /// keeps the rule exact: touch the contrast slider and your
+    /// grade wins; never touch it and the lab keeps grading.
+    func makeOverrides(since seed: LabControlsDraft) -> FilmOverrides {
+        var o = FilmOverrides()
+        if exposure != seed.exposure { o.exposureScale = Float(exposure) }
+        if contrast != seed.contrast { o.paperContrast = Float(contrast) }
+        if lift != seed.lift { o.printLift = Float(lift) }
+        if gamma != seed.gamma { o.displayGamma = Float(gamma) }
+        if balR != seed.balR { o.balanceR = Float(balR) }
+        if balG != seed.balG { o.balanceG = Float(balG) }
+        if balB != seed.balB { o.balanceB = Float(balB) }
+        if halation != seed.halation { o.halationStrength = Float(halation) }
+        if grain != seed.grain { o.grainSize = Float(grain) }
+        return o
+    }
+}
+
+/// The nine Lab Controls sliders, bound to a draft.
+struct LabControlsSliders: View {
+    @Binding var draft: LabControlsDraft
+
+    var body: some View {
+        VStack(spacing: 8) {
+            row("Exposure", $draft.exposure, 0.25...4, "%.2fx")
+            row("Contrast", $draft.contrast, 0.3...2.0)
+            row("Lift", $draft.lift, 0...0.15, "%.3f")
+            row("Gamma", $draft.gamma, 1.4...2.8)
+            row("Balance R", $draft.balR, 0.3...3, "%.2fx")
+            row("Balance G", $draft.balG, 0.3...3, "%.2fx")
+            row("Balance B", $draft.balB, 0.3...3, "%.2fx")
+            row("Halation", $draft.halation, 0...2, "%.2fx")
+            row("Grain size", $draft.grain, 0.5...2.5, "%.2fx")
+        }
+    }
+
+    private func row(_ label: String, _ value: Binding<Double>,
+                     _ range: ClosedRange<Double>, _ format: String = "%.2f") -> some View {
+        HStack(spacing: 10) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.85))
+                .frame(width: 76, alignment: .leading)
+            Slider(value: value, in: range)
+            Text(String(format: format, value.wrappedValue))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 44, alignment: .trailing)
+        }
+    }
+}
+
+/// Per-shot Lab Controls (shot detail): re-develops THIS shot in
+/// place with the panel's settings. The tuning loop for a single
+/// negative; the global defaults live in the viewfinder sheet.
+/// The panel is closed by default - the detail's Re-develop button
+/// opens it - and running it calls onRun, which dismisses the
+/// viewer back to the roll so the new print is seen developing
+/// (2026-12-17 flow).
+struct LabControlsView: View {
+    let shot: FilmShot
+    /// Called after a run starts (the detail dismisses to the roll).
+    var onRun: () -> Void = {}
+
+    @EnvironmentObject private var lab: DevelopmentQueue
+
+    @State private var draft = LabControlsDraft(stock: FilmStockID.tungsten800T.stock, overrides: nil)
+    @State private var seed: LabControlsDraft? = nil
+    @State private var didSeed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Lab Controls")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+            LabControlsSliders(draft: $draft)
+            HStack(spacing: 10) {
+                Button {
+                    lab.redevelopInPlace(shotID: shot.id, overrides: draft.makeOverrides(since: seed ?? draft))
+                    onRun()
+                } label: {
+                    Label("Run Re-develop", systemImage: "arrow.triangle.2.circlepath")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                Button("Reset") {
+                    let fresh = LabControlsDraft(stock: shot.stockID.stock, overrides: nil)
+                    draft = fresh
+                    seed = fresh
+                }
+                .buttonStyle(.bordered)
+            }
+            Text("Re-develops this shot in place from its kept negative. Settings are saved on the shot. Running closes this viewer - watch the new print develop on the roll.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Color.white.opacity(0.05))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .onAppear {
+            if !didSeed {
+                let seeded = LabControlsDraft(stock: shot.stockID.stock, overrides: shot.overrides)
+                draft = seeded
+                seed = seeded
+                didSeed = true
+            }
+        }
+    }
+}
+
+/// Global Lab Controls (viewfinder sheet): these settings become the
+/// defaults for every photo captured from now on. Each capture
+/// snapshots them onto its shot at enqueue time; edits here never
+/// change shots already taken.
+struct GlobalLabControlsView: View {
+    let stock: FilmStock
+
+    @EnvironmentObject private var settings: FilmLabSettings
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var draft: LabControlsDraft
+    @State private var seed: LabControlsDraft
+    @State private var suppressNextWrite = false
+
+    init(stock: FilmStock, initialOverrides: FilmOverrides?) {
+        self.stock = stock
+        let seeded = LabControlsDraft(stock: stock, overrides: initialOverrides)
+        _draft = State(initialValue: seeded)
+        _seed = State(initialValue: seeded)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("Defaults for the loaded film (\(stock.name)). Every photo you capture uses these settings; each shot keeps a copy, so changing them later never alters older photos.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    LabControlsSliders(draft: $draft)
+                    Button("Reset to stock defaults") {
+                        suppressNextWrite = true
+                        let fresh = LabControlsDraft(stock: stock, overrides: nil)
+                        draft = fresh
+                        seed = fresh
+                        settings.overrides = nil
+                    }
+                    .buttonStyle(.bordered)
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+            }
+            .background(Color.black)
+            .navigationTitle("Lab Controls")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .onChange(of: draft) { _, newValue in
+            if suppressNextWrite {
+                suppressNextWrite = false
+                return
+            }
+            settings.overrides = newValue.makeOverrides(since: seed)
+        }
+    }
+}

@@ -1,0 +1,1366 @@
+//
+//  CameraPreview.swift
+//  Instagen
+//
+//  Created by Jared Lodwick on 8/18/25.
+//
+
+import Foundation
+import SwiftUI
+import AVFoundation
+import AVKit
+import UIKit
+import CoreHaptics
+import CoreImage.CIFilterBuiltins
+import QuartzCore
+import Combine
+
+extension Notification.Name {
+    static let cameraShutterPressed = Notification.Name("CameraShutterPressed")
+}
+
+struct CameraPreview: UIViewRepresentable {
+    let session: AVCaptureSession
+    var viewFinderRect: CGRect = .zero
+    var horizontalSwipesEnabled: Bool = true
+    var onSwipeUp: (() -> Void)? = nil
+    var onTap: (() -> Void)? = nil
+
+    func makeUIView(context: Context) -> PreviewView {
+        let view = PreviewView()
+        view.videoPreviewLayer.session = session
+        view.videoPreviewLayer.videoGravity = .resizeAspectFill
+
+        AppLogger.shared.log(.debug, "Camera", "CameraPreview makeUIView - initial layer bounds: \(view.videoPreviewLayer.bounds)")
+
+        // Add left/right swipe recognizers
+        let left = UISwipeGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleSwipe(_:)))
+        left.direction = .left
+        left.numberOfTouchesRequired = 1
+
+        let right = UISwipeGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleSwipe(_:)))
+        right.direction = .right
+        right.numberOfTouchesRequired = 1
+
+        let up = UISwipeGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleSwipe(_:)))
+        up.direction = .up
+        up.numberOfTouchesRequired = 1
+
+        // Added: down swipe recognizer
+        let down = UISwipeGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleSwipe(_:)))
+        down.direction = .down
+        down.numberOfTouchesRequired = 1
+
+        // Added: Tap to focus recognizer
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleFocusTap(_:)))
+        tap.numberOfTapsRequired = 1
+
+        // Allow simultaneous recognition with other gestures (e.g., focus tap)
+        left.cancelsTouchesInView = false
+        right.cancelsTouchesInView = false
+        up.cancelsTouchesInView = false
+        down.cancelsTouchesInView = false
+        tap.cancelsTouchesInView = false
+
+        view.addGestureRecognizer(left)
+        view.addGestureRecognizer(right)
+        view.addGestureRecognizer(up)
+        view.addGestureRecognizer(down)
+        view.addGestureRecognizer(tap)
+
+        return view
+    }
+
+    func updateUIView(_ uiView: PreviewView, context: Context) {
+        // Keep gravity correct if environment changes
+        uiView.videoPreviewLayer.videoGravity = .resizeAspectFill
+        context.coordinator.viewFinderRect = viewFinderRect
+        context.coordinator.horizontalSwipesEnabled = horizontalSwipesEnabled
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onSwipeUp: onSwipeUp, onTap: onTap)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        // Cooldown between accepted swipes to ensure only one step per gesture sequence
+        private var lastAcceptedSwipeTime: TimeInterval = 0
+        private let minSwipeInterval: TimeInterval = 0.30 // 300 ms
+
+        private let onSwipeUp: (() -> Void)?
+        private let onTap: (() -> Void)?
+        var viewFinderRect: CGRect = .zero
+        var horizontalSwipesEnabled: Bool = true
+
+        init(onSwipeUp: (() -> Void)?, onTap: (() -> Void)?) {
+            self.onSwipeUp = onSwipeUp
+            self.onTap = onTap
+        }
+
+        @objc func handleSwipe(_ gesture: UISwipeGestureRecognizer) {
+            let now = CACurrentMediaTime()
+            guard now - lastAcceptedSwipeTime >= minSwipeInterval else {
+                return // ignore swipes that occur too quickly after the last one
+            }
+
+            // If checking left/right swipes, ensure they are inside the viewfinder rect
+            // and that horizontal swipes are enabled (disabled when zoom slider is open)
+            if gesture.direction == .left || gesture.direction == .right {
+                guard horizontalSwipesEnabled else { return }
+                let location = gesture.location(in: gesture.view)
+                // If we have a valid rect and the swipe is outside, ignore it.
+                if !viewFinderRect.isEmpty, !viewFinderRect.contains(location) {
+                    return
+                }
+            }
+            
+            lastAcceptedSwipeTime = now
+
+            switch gesture.direction {
+            case .left:
+                // Swipe left/right used to step the prompt-module picker.
+                // The fork has no picker, so horizontal swipes are inert.
+                AppLogger.shared.log(.debug, "Camera", "User swiped screen left (no action)")
+            case .right:
+                AppLogger.shared.log(.debug, "Camera", "User swiped screen right (no action)")
+            case .up:
+                // Log swipe up
+                AppLogger.shared.log(.info, "Camera", "User swiped screen up (open gallery)")
+                // Swipe up on the camera view -> open gallery
+                onSwipeUp?()
+            case .down:
+                // Log swipe down (no action yet)
+                AppLogger.shared.log(.debug, "Camera", "User swiped screen down (no action)")
+                // No-op for now
+                break
+            default:
+                break
+            }
+        }
+
+        @objc func handleFocusTap(_ gesture: UITapGestureRecognizer) {
+            guard let previewView = gesture.view as? PreviewView else { return }
+            let point = gesture.location(in: previewView)
+
+            AppLogger.shared.log(.debug, "Camera", "Focus tap at (\(Int(point.x)), \(Int(point.y)))")
+            onTap?()
+            focus(at: point, in: previewView)
+        }
+
+        private func focus(at point: CGPoint, in view: PreviewView) {
+            guard let device = (view.videoPreviewLayer.session?.inputs.first as? AVCaptureDeviceInput)?.device else { return }
+
+            // Show visual feedback (yellow square)
+            showFocusIndicator(at: point, in: view)
+
+            // Convert UI point to camera coordinate system (0,0 to 1,1)
+            let devicePoint = view.videoPreviewLayer.captureDevicePointConverted(fromLayerPoint: point)
+
+            do {
+                try device.lockForConfiguration()
+
+                // Set focus point and mode
+                if device.isFocusPointOfInterestSupported && device.isFocusModeSupported(.autoFocus) {
+                    device.focusPointOfInterest = devicePoint
+                    device.focusMode = .autoFocus
+                }
+
+                // Set exposure point and mode
+                if device.isExposurePointOfInterestSupported && device.isExposureModeSupported(.autoExpose) {
+                    device.exposurePointOfInterest = devicePoint
+                    device.exposureMode = .autoExpose
+                }
+
+                // Enable monitoring so focus can reset if subject changes significantly
+                device.isSubjectAreaChangeMonitoringEnabled = true
+                device.unlockForConfiguration()
+            } catch {
+                AppLogger.shared.log(.error, "Camera", "Failed to lock device for focus configuration: \(error)")
+            }
+        }
+
+        private func showFocusIndicator(at point: CGPoint, in view: UIView) {
+            // Remove any existing focus indicators (tag 999)
+            view.subviews.filter { $0.tag == 999 }.forEach { $0.removeFromSuperview() }
+
+            let size: CGFloat = 70
+            let focusView = UIView(frame: CGRect(x: 0, y: 0, width: size, height: size))
+            focusView.center = point
+            focusView.backgroundColor = .clear
+            focusView.layer.borderColor = UIColor.white.cgColor
+            focusView.layer.borderWidth = 1
+            focusView.layer.cornerRadius = size / 2
+            focusView.tag = 999
+
+            view.addSubview(focusView)
+
+            // Animate: Start slightly larger -> scale down -> delay -> fade out
+            focusView.transform = CGAffineTransform(scaleX: 1.25, y: 1.25)
+            focusView.alpha = 1.0
+
+            UIView.animate(withDuration: 0.25, animations: {
+                focusView.transform = .identity
+            }, completion: { _ in
+                UIView.animate(withDuration: 0.25, delay: 0.5, options: [], animations: {
+                    focusView.alpha = 0.0
+                }, completion: { _ in
+                    focusView.removeFromSuperview()
+                })
+            })
+        }
+    }
+    
+    final class PreviewView: UIView {
+        override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
+        var videoPreviewLayer: AVCaptureVideoPreviewLayer {
+            layer as! AVCaptureVideoPreviewLayer
+        }
+
+        override func layoutSubviews() {
+            // Disable implicit Core Animation so the preview layer follows
+            // SwiftUI's animation curve instead of CA's default 0.25s ease.
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            super.layoutSubviews()
+            CATransaction.commit()
+        }
+    }
+}
+
+// MARK: - Standard blur (UIVisualEffectView) helper
+
+private struct VisualEffectBlurView: UIViewRepresentable {
+    var style: UIBlurEffect.Style
+
+    func makeUIView(context: Context) -> UIVisualEffectView {
+        let view = UIVisualEffectView(effect: UIBlurEffect(style: style))
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ uiView: UIVisualEffectView, context: Context) {
+        // UIBlurEffect doesn't expose a readable 'style'; just reassign the effect.
+        uiView.effect = UIBlurEffect(style: style)
+    }
+}
+
+// MARK: - Inverse mask (full rect minus a rounded-rect cutout)
+
+/// Draws an alpha mask that is opaque (1) everywhere except a rounded-rect
+/// cutout (0) at `rect` with `cornerRadius`. Use as `.mask(...)`.
+private struct InverseRoundedRectMask: View, Animatable {
+    var rect: CGRect
+    var cornerRadius: CGFloat
+    var bottomCornerRadius: CGFloat
+    var notchDepth: CGFloat = 0
+    var notchWidthFraction: CGFloat = 0.65
+    var outerHalfWidth: CGFloat = 155
+    var innerHalfWidth: CGFloat = 90
+
+    // Animate Y, Height, bottom corner radius, notch depth, outer/inner half-widths
+    var animatableData: AnimatablePair<AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, CGFloat>>, AnimatablePair<CGFloat, CGFloat>> {
+        get { AnimatablePair(AnimatablePair(AnimatablePair(rect.origin.y, rect.size.height), AnimatablePair(bottomCornerRadius, notchDepth)), AnimatablePair(outerHalfWidth, innerHalfWidth)) }
+        set {
+            rect.origin.y = newValue.first.first.first
+            rect.size.height = newValue.first.first.second
+            bottomCornerRadius = newValue.first.second.first
+            notchDepth = newValue.first.second.second
+            outerHalfWidth = newValue.second.first
+            innerHalfWidth = newValue.second.second
+        }
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let full = CGRect(origin: .zero, size: geo.size)
+            let cutoutRect = CGRect(x: rect.origin.x, y: rect.origin.y, width: rect.width, height: rect.height)
+            let cutoutPath = ViewfinderNotchedShape(
+                cornerRadius: cornerRadius,
+                bottomCornerRadius: bottomCornerRadius,
+                notchDepth: notchDepth,
+                notchWidthFraction: notchWidthFraction,
+                outerHalfWidth: outerHalfWidth,
+                innerHalfWidth: innerHalfWidth
+            ).path(in: cutoutRect)
+
+            Path { p in
+                p.addRect(full)
+                p.addPath(cutoutPath)
+            }
+            .fill(Color.white, style: FillStyle(eoFill: true))
+        }
+    }
+}
+
+// MARK: - Preference Keys
+
+private struct ViewFinderRectPreferenceKey: PreferenceKey {
+    static var defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        value = nextValue()
+    }
+}
+
+// Preset parameters for the viewfinder metallic background
+private let metallicBgParams: EffectParameters = {
+    let p = EffectParameters()
+    p.bgHighlightIntensity = 0.15
+    p.bgHighlightWidth = 0.45
+    p.bgNoiseScale = 1.1
+    p.bgNoiseSpeed = 0.02
+    p.chromaticAberration = 0.4
+    return p
+}()
+// Preset parameters for the viewfinder liquid metal edge (.light preset)
+private let liquidMetalEdgeParams = PresetStyle.light.makeParameters()
+
+@MainActor
+struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
+    @ObservedObject var camera: C
+    @State private var shutterFlashOpacity: Double = 0.0
+
+    /// The film roll sheet, presented from the footer's roll button
+    /// (PHASE3-NOTES §3).
+    @State private var showFilmRoll: Bool = false
+
+    // The viewfinder Lab Controls were retired on Dec 16, 2026:
+    // the stocks are dialed in, so the camera screen carries no
+    // EXP/CON/... chips or slider cards, and captures develop the
+    // pure loaded stock. Per-shot Lab Controls remain in the
+    // roll's shot detail (LabControlsView in FilmRollView.swift).
+
+    // Print preview (FilmPreview.swift): the viewfinder shows the
+    // loaded stock's approximate print instead of the raw feed.
+    // Both toggles persist across launches; the controller is fed
+    // the loaded stock alone (no overrides), exactly as a capture
+    // now develops the pure stock.
+    @AppStorage("film.printPreviewEnabled") private var printPreviewEnabled: Bool = false
+    // (The film.printPreviewGrain AppStorage went with the
+    // GRAIN toggle, Dec 16, 2026: preview grain is always on.)
+    @StateObject private var previewController = FilmPreviewController()
+    @Environment(\.scenePhase) private var scenePhase
+
+    // Settings sheet presentation
+    @State private var showSettingsSheet: Bool = false
+    /// 0 = sheet fully presented (camera hidden), 1 = sheet dismissed (camera visible)
+    @State private var settingsDismissProgress: CGFloat = 0
+
+    // NEW: Recording timer state
+    @State private var recordingStartTime: Date?
+    @State private var recordingDuration: TimeInterval = 0
+    
+    // ADDED: Track rotation state
+    @State private var rotationAngle: Angle = .zero
+
+    // Camera Control (iPhone 16 hardware button)
+    @State private var cameraControlHoldWork: DispatchWorkItem? = nil
+    @State private var didStartVideoFromCameraControl: Bool = false
+
+    // Screenshot background for app store screenshots
+    @AppStorage("settings.screenshotBackgroundFilename") private var screenshotBackgroundFilename: String = ""
+    @AppStorage("settings.debugView") private var debugView: Bool = false
+    private func deviceSupportsHaptics() -> Bool {
+        #if targetEnvironment(simulator)
+        return false
+        #else
+        if #available(iOS 13.0, *) {
+            return CHHapticEngine.capabilitiesForHardware().supportsHaptics
+        } else {
+            return false
+        }
+        #endif
+    }
+    
+    private func formattedRecordingDuration(_ duration: TimeInterval) -> String {
+        let totalSeconds = Int(duration)
+        let mm = totalSeconds / 60
+        let ss = totalSeconds % 60
+        return String(format: "%02d:%02d", mm, ss)
+    }
+
+    // MARK: - Geometry state
+
+    @State private var headerFrame: CGRect = .zero
+    @State private var footerFrame: CGRect = .zero
+    @State private var viewFinderFrame: CGRect = .zero
+    
+    // Corner radius heuristic based on the current container size (avoids UIScreen.main)
+    private func deviceCornerRadius(for containerSize: CGSize) -> CGFloat {
+        let maxDimension = max(containerSize.width, containerSize.height)
+        switch maxDimension {
+        case 932...: // iPhone 16 Pro Max, 15 Pro Max, 14 Pro Max (6.7" display)
+            return 64.0
+        case 926..<932: // iPhone 16 Plus, 15 Plus, 14 Plus (6.7" display)
+            return 64.0
+        case 852..<926: // iPhone 16 Pro, 15 Pro, 14 Pro (6.1" display with ProMotion)
+            return 64.0
+        case 844..<852: // iPhone 16, 15, 14, 13 (6.1" display standard)
+            return 47.0
+        case 812..<844: // iPhone 12/13 mini, X, XS (5.4"-5.8" displays)
+            return 39.0
+        default: // Older devices or unknown
+            return 39.0
+        }
+    }
+
+    private let motion = SharedMotionService.shared
+
+    // New: expanded style menu state
+    @State private var isZoomSliderExpanded: Bool = false
+    @State private var zoomCloseTimer: DispatchWorkItem? = nil
+    @State private var isZoomSliderVisible: Bool = false
+    @State private var isZoomNotchDepthExpanded: Bool = false
+    @State private var isZoomNotchWidthExpanded: Bool = false
+    @State private var zoomButtonCenterY: CGFloat = 0
+    @State private var styleMenuProgress: CGFloat = 0
+
+    // Film stock grid menu (FilmStockMenuOverlay): isFilmMenuOpen
+    // is the animated open state shared with the footer carousel;
+    // showFilmMenuOverlay keeps the overlay mounted until its
+    // close animation completes (onClosed unmounts it).
+    @State private var isFilmMenuOpen: Bool = false
+    @State private var showFilmMenuOverlay: Bool = false
+
+    // Use the shared spring for all style menu progress animations
+    private let styleMenuAnimation: Animation = AnimationTokens.cameraChromeSpring
+
+
+
+    // MARK: - Extracted sections to reduce type-checker load
+
+    @ViewBuilder
+    private func previewView(width: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat, baseViewFinderHeight: CGFloat, slideUpDistance: CGFloat) -> some View {
+        // Use the fixed base height so the camera layer never resizes during
+        // layout changes.  The viewfinder cutout overlay (zIndex 0.1)
+        // masks the excess, keeping the visible area in perfect sync with
+        // its Animatable mask animation.
+        ZStack {
+            CameraPreview(session: camera.session, viewFinderRect: viewFinderFrame, horizontalSwipesEnabled: !isZoomSliderExpanded, onSwipeUp: {
+                if deviceSupportsHaptics() {
+                    let generator = UIImpactFeedbackGenerator(style: .medium)
+                    generator.prepare()
+                    generator.impactOccurred()
+                }
+                showFilmRoll = true
+            }, onTap: {
+                if isZoomSliderExpanded {
+                    zoomCloseTimer?.cancel()
+                    zoomCloseTimer = nil
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                        isZoomSliderExpanded = false
+                    }
+                }
+            })
+            // The print preview replaces what the viewfinder SHOWS
+            // when on; the raw layer stays mounted underneath for
+            // its tap-to-focus / swipe gestures (the Metal view
+            // takes no touches).
+            if printPreviewEnabled {
+                FilmPreviewView(controller: previewController)
+                    .allowsHitTesting(false)
+            }
+
+            // Shutter blink: a black dip INSIDE the feed's frame
+            // (this ZStack is clipped to the viewfinder's rounded
+            // rect, so the blink covers the camera feed only -
+            // never the toolbars or footer). Jared, Dec 16, 2026:
+            // the old full-screen white flash overlay read as a
+            // UI flash, not a shutter; a mirror-style blackout
+            // blink on the feed is the honest feedback. (White
+            // replaced an earlier black blink on Dec 15 as too
+            // easy to miss full-screen; scoped to the feed, black
+            // is unmistakable.)
+            Color.black
+                .opacity(shutterFlashOpacity)
+                .allowsHitTesting(false)
+        }
+        .logLifecycle("CameraPreview")
+        .frame(width: width, height: baseViewFinderHeight)
+        .clipShape(RoundedRectangle(cornerRadius: 36, style: .continuous))
+        .position(x: width / 2, y: viewFinderTop + baseViewFinderHeight / 2)
+        .offset(y: -styleMenuProgress * slideUpDistance)
+        .animation(styleMenuAnimation, value: styleMenuProgress)
+        .zIndex(0)
+        // Print preview lifecycle: enable/disable with the toggle,
+        // follow the loaded stock, re-point the feed when the
+        // camera changes, and pause while the roll or settings
+        // cover the camera or the app is backgrounded.
+        .onAppear {
+            previewController.update(stock: camera.loadedStockID.stock,
+                                     overrides: nil)
+            // Preview grain is simply on (the GRAIN toggle was
+            // removed Dec 16, 2026 - Jared: leave it on by
+            // default, no button).
+            previewController.setGrainEnabled(true)
+            if printPreviewEnabled {
+                previewController.setEnabled(true, session: camera.session)
+            }
+        }
+        .onChangeCompat(of: printPreviewEnabled) { on in
+            previewController.setEnabled(on, session: camera.session)
+        }
+        .onChangeCompat(of: camera.loadedStockID) { _ in
+            previewController.update(stock: camera.loadedStockID.stock,
+                                     overrides: nil)
+        }
+        .onChangeCompat(of: camera.activeCameraID) { _ in
+            previewController.refreshConnection()
+        }
+        .onChangeCompat(of: showFilmRoll) { isOpen in
+            updatePreviewPause()
+            // The roll is a full page now, not a sheet: while it
+            // (or the shot viewer inside it) is up, the camera
+            // session stops outright - a sheet left the sensor
+            // running underneath (2026-12-17).
+            if isOpen { camera.stopSession() }
+        }
+        .onChangeCompat(of: showSettingsSheet) { _ in
+            updatePreviewPause()
+        }
+        .onChangeCompat(of: scenePhase) { _ in
+            updatePreviewPause()
+        }
+    }
+
+    /// The preview pauses when ANY cover is up (roll sheet,
+    /// settings sheet) or the app leaves the foreground - the
+    /// sources are OR-ed so one closing never unpauses another.
+    private func updatePreviewPause() {
+        previewController.setPaused(showFilmRoll || showSettingsSheet || scenePhase != .active)
+    }
+
+    @ViewBuilder
+    private func viewFinderCutoutOverlay(width: CGFloat, height: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat, glassOuterCornerRadius: CGFloat, slideUpDistance: CGFloat, bottomCornerRadius: CGFloat, safeAreaTop: CGFloat = 0, notchDepth: CGFloat = 0, notchWidthFraction: CGFloat = 0.65, outerHalfWidth: CGFloat = 155, innerHalfWidth: CGFloat = 90) -> some View {
+        let shiftedCutoutY = viewFinderTop + safeAreaTop - styleMenuProgress * slideUpDistance
+        let shiftedCutoutRect = CGRect(x: 0, y: shiftedCutoutY, width: width, height: viewFinderHeight)
+
+        // Metallic background fill with viewfinder cutout
+        MetallicBackgroundView(
+            parameters: metallicBgParams
+        )
+        .frame(width: width, height: height + safeAreaTop)
+        .compositingGroup()
+        .mask(
+            InverseRoundedRectMask(
+                rect: shiftedCutoutRect,
+                cornerRadius: 36,
+                bottomCornerRadius: bottomCornerRadius,
+                notchDepth: notchDepth,
+                notchWidthFraction: notchWidthFraction,
+                outerHalfWidth: outerHalfWidth,
+                innerHalfWidth: innerHalfWidth
+            )
+        )
+        .overlay {
+            // Liquid metal bevel edge around the viewfinder perimeter
+            LiquidMetalRectStroke(
+                width: shiftedCutoutRect.width,
+                height: shiftedCutoutRect.height,
+                cornerRadius: 36,
+                bottomCornerRadius: bottomCornerRadius,
+                notchDepth: notchDepth,
+                notchWidthFraction: notchWidthFraction,
+                outerHalfWidth: outerHalfWidth,
+                innerHalfWidth: innerHalfWidth,
+                parameters: liquidMetalEdgeParams
+            )
+            .position(x: shiftedCutoutRect.midX, y: shiftedCutoutRect.midY)
+            .clipShape(RoundedRectangle(cornerRadius: glassOuterCornerRadius, style: .continuous))
+        }
+        .offset(y: -safeAreaTop)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .zIndex(0.1)
+        .animation(styleMenuAnimation, value: styleMenuProgress)
+        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isZoomNotchDepthExpanded)
+        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isZoomNotchWidthExpanded)
+        .onChange(of: isZoomSliderExpanded) { _, expanded in
+            if expanded {
+                isZoomSliderVisible = true
+                // Open: depth drops first, width spreads slightly after
+                isZoomNotchDepthExpanded = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                    isZoomNotchWidthExpanded = true
+                }
+            } else {
+                // Close: wait for slider notches to nearly finish, then depth, then width
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                    isZoomNotchDepthExpanded = false
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.31) {
+                    isZoomNotchWidthExpanded = false
+                }
+                // Delay removal so all animations complete
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+                    isZoomSliderVisible = false
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func viewFinderGuideOverlay(width: CGFloat, height: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat, slideUpDistance: CGFloat) -> some View {
+        // Viewfinder area used for capture guide + position
+        Color.clear
+            .frame(width: width, height: viewFinderHeight, alignment: .top)
+            .frame(maxWidth: CGFloat.infinity, maxHeight: CGFloat.infinity, alignment: .top)
+            .offset(y: viewFinderTop - styleMenuProgress * slideUpDistance)
+            .background(
+                // Use GeometryReader here to capture the interpolated frame during animation
+                GeometryReader { geo in
+                    Color.clear.preference(key: ViewFinderRectPreferenceKey.self, value: geo.frame(in: .named("CameraScreenSpace")))
+                }
+            )
+            .onAppear {
+                viewFinderFrame = CGRect(x: 0, y: viewFinderTop, width: width, height: viewFinderHeight)
+            }
+            .onPreferenceChange(ViewFinderRectPreferenceKey.self) { newFrame in
+                viewFinderFrame = newFrame
+            }
+            .allowsHitTesting(false)
+            .zIndex(0.2)
+            .animation(styleMenuAnimation, value: styleMenuProgress)
+    }
+
+    // MARK: - Print preview controls
+
+    /// Print preview controls: the row inside the viewfinder on
+    /// the zoom control's row - just the print-preview toggle
+    /// itself (the GRAIN capsule that sat beside it was removed
+    /// Dec 16, 2026; preview grain is always on). This
+    /// row carried the Lab Controls chips and slider cards until
+    /// Dec 16, 2026, when they were retired: the stocks are
+    /// dialed in, so the viewfinder stays clean and captures
+    /// develop the pure loaded stock. (Per-shot Lab Controls
+    /// remain in the roll's shot detail.) The row hides while
+    /// the zoom slider is expanded (they share the band). Built
+    /// like topToolbar (a full-screen flow container) - a bare
+    /// .position()-ed Button in the content ZStack rendered fine
+    /// but never received taps; the preview's tap-to-focus won
+    /// them (first on-device test, 2026-12-15).
+    @ViewBuilder
+    private func previewControlsOverlay(width: CGFloat, height: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat) -> some View {
+        VStack(spacing: 8) {
+            Spacer(minLength: 0)
+            HStack(spacing: 8) {
+                Spacer()
+                // Print preview toggle: the viewfinder shows the
+                // loaded stock's approximate print.
+                GlassCircleButton(size: 44) {
+                    let generator = UIImpactFeedbackGenerator(style: .medium)
+                    generator.prepare()
+                    generator.impactOccurred()
+                    printPreviewEnabled.toggle()
+                } label: {
+                    Image(systemName: printPreviewEnabled ? "eye.fill" : "eye")
+                        .symbolRenderingMode(.hierarchical)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.primary)
+                }
+                .accessibilityLabel(printPreviewEnabled ? "Print preview on" : "Print preview off")
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 44)
+        }
+        // Bottom edge lands 4pt below the viewfinder's bottom,
+        // centering the 44pt row on the line 18pt above it - the
+        // same anchor the zoom slider uses.
+        .frame(width: width, height: viewFinderTop + viewFinderHeight + 4)
+        .frame(width: width, height: height, alignment: .top)
+        .opacity(camera.isRecordingVideo || isZoomSliderExpanded ? 0 : 1)
+        .allowsHitTesting(!camera.isRecordingVideo && !isZoomSliderExpanded)
+        .animation(.easeInOut(duration: 0.2), value: isZoomSliderExpanded)
+        .zIndex(7)
+    }
+
+    // The PRINT PREVIEW badge that used to pin to the
+    // viewfinder's top-left was removed Dec 16, 2026 (Jared:
+    // no label announcing the preview state; the eye toggle's
+    // filled/open state is the indicator).
+
+    @ViewBuilder
+    private func topToolbar(width: CGFloat, height: CGFloat, headerHeight: CGFloat, slideUpDistance: CGFloat, viewFinderTop: CGFloat = 62) -> some View {
+        ZStack(alignment: .top) {
+            HStack(alignment: .top) {
+                // Flash button - tap to cycle between flash modes
+                GlassCircleButton(size: 44) {
+                    let generator = UIImpactFeedbackGenerator(style: .medium)
+                    generator.prepare()
+                    generator.impactOccurred()
+                    camera.toggleFlashMode()
+                } label: {
+                    Image(systemName: camera.flashIcon)
+                        .symbolRenderingMode(.hierarchical)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .rotationEffect(rotationAngle)
+                        .animation(.easeInOut, value: rotationAngle)
+                }
+                .opacity(camera.isRecordingVideo ? 0 : 1)
+                .disabled(camera.isRecordingVideo)
+                .animation(.easeInOut(duration: 0.2), value: camera.isRecordingVideo)
+
+                Spacer()
+
+                // Status pill: recording timer while filming, transient
+                // HUD messages otherwise. (The credits counter that used
+                // to occupy this slot died with the credits system.)
+                if camera.isRecordingVideo || camera.hudMessage != nil {
+                    GlassContainer(in: Capsule(), tint: camera.isRecordingVideo ? Color.red.opacity(0.35) : Color.clear) {
+                        HStack(spacing: 6) {
+                            if camera.isRecordingVideo {
+                                Circle()
+                                    .fill(.red)
+                                    .frame(width: 8, height: 8)
+                                Text(formattedRecordingDuration(recordingDuration))
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .lineLimit(1)
+                            } else if let hud = camera.hudMessage {
+                                Text(hud)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 14)
+                        .frame(height: 44)
+                    }
+                    .transition(.opacity)
+                }
+
+
+                Spacer()
+
+                // Settings button - using GlassCircleButton for native liquid glass
+                GlassCircleButton(size: 44) {
+                    let generator = UIImpactFeedbackGenerator(style: .medium)
+                    generator.prepare()
+                    generator.impactOccurred()
+                    settingsDismissProgress = 0
+                    showSettingsSheet = true
+                    camera.stopSession()
+                } label: {
+                    Image(systemName: "gearshape")
+                        .symbolRenderingMode(.hierarchical)
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .rotationEffect(rotationAngle)
+                        .animation(.easeInOut, value: rotationAngle)
+                }
+                .opacity(camera.isRecordingVideo ? 0 : 1)
+                .disabled(camera.isRecordingVideo)
+                .animation(.easeInOut(duration: 0.2), value: camera.isRecordingVideo)
+                .sheet(isPresented: $showSettingsSheet, onDismiss: {
+                    // The fork's only screen is the camera, so "ready"
+                    // always means "start the session".
+                    NotificationCenter.default.post(name: .cameraSessionReady, object: nil)
+                }) {
+                    SettingsSheetView(dismissProgress: $settingsDismissProgress)
+                }
+            }
+            .padding(.horizontal, 16)
+            .frame(height: headerHeight, alignment: .top)
+            .background(
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear {
+                            headerFrame = geo.frame(in: .named("CameraScreenSpace"))
+                        }
+                        .onChangeCompat(of: geo.size) { _ in
+                            headerFrame = geo.frame(in: .named("CameraScreenSpace"))
+                        }
+                }
+            )
+        }
+        .padding(.top, 16 + viewFinderTop)
+        // Do NOT set a white foreground at the container level; it overrides adaptive icons.
+        .frame(width: width, height: height, alignment: .top)
+        .offset(y: -styleMenuProgress * slideUpDistance)
+        .zIndex(2)
+        .animation(styleMenuAnimation, value: styleMenuProgress)
+        // Timer Logic using structured concurrency
+        .task(id: camera.isRecordingVideo) {
+            if camera.isRecordingVideo {
+                recordingStartTime = Date()
+                recordingDuration = 0
+                // Use a tighter loop to ensure smoother updates (100ms or less)
+                while !Task.isCancelled && camera.isRecordingVideo {
+                    try? await Task.sleep(nanoseconds: 100_000_000) // 0.1s
+                    if let start = recordingStartTime {
+                        recordingDuration = Date().timeIntervalSince(start)
+                    }
+                }
+            } else {
+                recordingStartTime = nil
+                recordingDuration = 0
+            }
+        }
+        .onChangeCompat(of: screenshotBackgroundFilename) { newValue in
+            if newValue.isEmpty {
+                camera.startSession()
+            } else {
+                camera.stopSession()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func bottomFooter(width: CGFloat, height: CGFloat, bottomSafeInset: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            Spacer()
+
+            let footerHeight = max(0, height - (viewFinderTop + viewFinderHeight))
+            let showFooterDebugStroke = false
+            CameraFooterView(
+                camera: camera,
+                onShutter: {
+                    handleShutterPress()
+                },
+                onStartVideo: {
+                    handleVideoPressStart()
+                },
+                onStopVideo: {
+                    handleVideoPressEnd()
+                },
+                openRoll: {
+                    showFilmRoll = true
+                },
+                bottomSafeInset: bottomSafeInset,
+                isZoomSliderExpanded: $isZoomSliderExpanded,
+                isZoomNotchDepthExpanded: $isZoomNotchDepthExpanded,
+                zoomCloseTimer: $zoomCloseTimer,
+                isFilmMenuOpen: $isFilmMenuOpen,
+                rotationAngle: rotationAngle,
+                // Pass gyro angle for shutter rim stroke
+                angleDegrees: motion.angleDegrees
+            )
+            .frame(maxWidth: CGFloat.infinity)
+            .frame(height: footerHeight)
+            .animation(AnimationTokens.cameraChromeSpring, value: footerHeight)
+            .overlay(alignment: .center) {
+                if showFooterDebugStroke {
+                    Rectangle().stroke(Color.red, lineWidth: 1)
+                }
+            }
+            .background(
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear {
+                            footerFrame = geo.frame(in: .named("CameraScreenSpace"))
+                        }
+                        .onChangeCompat(of: geo.size) { _ in
+                            footerFrame = geo.frame(in: .named("CameraScreenSpace"))
+                        }
+                }
+            )
+            .background(Color.clear)
+        }
+        .frame(width: width, height: height, alignment: .bottom)
+        .zIndex(2)
+    }
+
+    @MainActor
+    private func handleShutterPress() {
+        guard !camera.isCaptureCooldownActive else { return }
+        guard !camera.isRecordingVideo else { return }
+
+        if deviceSupportsHaptics() {
+            let generator = UIImpactFeedbackGenerator(style: .heavy)
+            generator.prepare()
+            generator.impactOccurred()
+        }
+
+        Task { @MainActor in
+            withAnimation(.easeOut(duration: 0.07)) {
+                shutterFlashOpacity = 1.0
+            }
+            try? await Task.sleep(nanoseconds: 70_000_000)
+            withAnimation(.easeIn(duration: 0.28)) {
+                shutterFlashOpacity = 0.0
+            }
+        }
+
+        camera.capturePhoto()
+    }
+
+
+    @MainActor
+    private func handleVideoPressStart() {
+        guard !camera.isCaptureCooldownActive else { return }
+        guard !camera.isRecordingVideo else { return }
+
+        if deviceSupportsHaptics() {
+            let generator = UIImpactFeedbackGenerator(style: .medium)
+            generator.prepare()
+            generator.impactOccurred()
+        }
+
+        camera.startVideoRecording()
+    }
+
+
+    @MainActor
+    private func handleVideoPressEnd() {
+        guard camera.isRecordingVideo else { return }
+        camera.stopVideoRecording()
+    }
+
+    // MARK: - Main content
+
+    private func cameraContent(width: CGFloat, height: CGFloat, safeAreaTop: CGFloat, bottomSafeInset: CGFloat) -> some View {
+        // Detect iPad vs iPhone (moved up for viewFinderTop calculation)
+        let isIPad = UIDevice.current.userInterfaceIdiom == .pad
+
+        // iPad 11-inch models need a reduced top gap so the footer carousel isn't cut off.
+        // iPad 11" Pro: 834×1210, Air 11": 820×1180 → height range 1150–1220
+        let isIPad11Inch = isIPad && height >= 1150 && height <= 1220
+        let defaultViewFinderTop: CGFloat = isIPad11Inch ? 4 : 62
+
+
+        // FIXED: Calculate responsive viewfinder height that works on all devices
+        // Reserve space for header toolbar (approx 132pt = 78pt top padding + 54pt height)
+        let headerReservedSpace: CGFloat = 154
+
+        // Footer reserved space calculation (updated to match actual footer layout):
+        // - bottomBarBottomPadding: 34pt
+        // - bottomSafeInset: ~34pt
+        // - bottomBarHeight: 48pt
+        // - gapButtonsToBottomBar: 28pt
+        // - shutter (74pt) + zoom (42pt) + gap (24pt): 140pt
+        // Total: 34 + 34 + 48 + 28 + 140 = 285pt (use 245pt + bottomSafeInset for dynamic calculation)
+        let footerMinReservedSpace: CGFloat = 0 + bottomSafeInset
+
+        // Calculate maximum available height for viewfinder
+        let maxAvailableHeight = height - headerReservedSpace - footerMinReservedSpace
+        
+        // Ideal viewfinder aspect ratio:
+        // - iPad: 1:1 (square)
+        // - iPhone: 2:3 (height = width * 1.5)
+        let idealViewFinderHeight = isIPad ? width : (width * 1.5)
+        
+        // Use the smaller of ideal or available space to ensure footer is always visible
+        let baseViewFinderHeight = min(idealViewFinderHeight, maxAvailableHeight)
+
+        // Dynamic viewFinderTop: shrink the top gap if the footer would be too short.
+        // Minimum footer needed: style carousel + shutter + zoom ≈ 132pt + bottomSafeInset
+        let minFooterSpace: CGFloat = 132 + bottomSafeInset
+        let footerWithDefault = height - (defaultViewFinderTop + baseViewFinderHeight)
+        let viewFinderTop: CGFloat = footerWithDefault >= minFooterSpace
+            ? defaultViewFinderTop
+            : max(0, defaultViewFinderTop - (minFooterSpace - footerWithDefault))
+        
+        let viewFinderHeight: CGFloat = baseViewFinderHeight
+
+
+        // Use device-specific corner radius to match the physical screen
+        let glassOuterCornerRadius: CGFloat = deviceCornerRadius(for: CGSize(width: width, height: height))
+        let slideUpDistance = (viewFinderTop + viewFinderHeight)
+
+        return ZStack {
+            // Device info overlay — visible when Debug View is enabled in Settings
+            if debugView {
+                Text(verbatim: "geoH=\(Int(height)) w=\(Int(width)) iPad=\(isIPad) vfTop=\(Int(viewFinderTop))")
+                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+                    .foregroundColor(.yellow)
+                    .padding(6)
+                    .background(Color.black.opacity(0.8))
+                    .cornerRadius(6)
+                    .position(x: width / 2, y: height / 2)
+                    .zIndex(999)
+            }
+
+            previewView(width: width, viewFinderTop: viewFinderTop, viewFinderHeight: viewFinderHeight, baseViewFinderHeight: baseViewFinderHeight, slideUpDistance: slideUpDistance)
+                // Blur/opacity bound to settings sheet drag progress
+                .blur(radius: showSettingsSheet ? 40 * (1 - settingsDismissProgress) : 0)
+                .opacity(screenshotBackgroundFilename.isEmpty ? (showSettingsSheet ? Double(settingsDismissProgress) : 1.0) : 0)
+                .animation(.easeInOut(duration: 0.5), value: showSettingsSheet)
+
+            // Screenshot background image/video — fits within the viewfinder cutout
+            if !screenshotBackgroundFilename.isEmpty,
+               let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent(screenshotBackgroundFilename) {
+                if screenshotBackgroundFilename.hasSuffix(".mp4") {
+                    LoopingVideoView(url: url)
+                        .frame(width: width, height: viewFinderHeight)
+                        .clipped()
+                        .position(x: width / 2, y: viewFinderTop + viewFinderHeight / 2)
+                        .blur(radius: showSettingsSheet ? 40 * (1 - settingsDismissProgress) : 0)
+                        .opacity(showSettingsSheet ? Double(settingsDismissProgress) : 1.0)
+                        .animation(.easeInOut(duration: 0.5), value: showSettingsSheet)
+                        .allowsHitTesting(false)
+                        .zIndex(0.05)
+                } else if let data = try? Data(contentsOf: url),
+                          let uiImage = UIImage(data: data) {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: width, height: viewFinderHeight, alignment: .top)
+                        .clipped()
+                        .position(x: width / 2, y: viewFinderTop + viewFinderHeight / 2)
+                        .blur(radius: showSettingsSheet ? 40 * (1 - settingsDismissProgress) : 0)
+                        .opacity(showSettingsSheet ? Double(settingsDismissProgress) : 1.0)
+                        .animation(.easeInOut(duration: 0.5), value: showSettingsSheet)
+                        .allowsHitTesting(false)
+                        .zIndex(0.05)
+                }
+            }
+
+            viewFinderCutoutOverlay(
+                width: width,
+                height: height,
+                viewFinderTop: viewFinderTop,
+                viewFinderHeight: viewFinderHeight,
+                glassOuterCornerRadius: glassOuterCornerRadius,
+                slideUpDistance: slideUpDistance,
+                bottomCornerRadius: 36,
+                safeAreaTop: safeAreaTop,
+                notchDepth: isZoomNotchDepthExpanded ? 36 : 0,
+                notchWidthFraction: 0.80,
+                outerHalfWidth: isZoomNotchWidthExpanded ? 155 : 20,
+                innerHalfWidth: isZoomNotchWidthExpanded ? 90 : 5
+            )
+
+            viewFinderGuideOverlay(
+                width: width,
+                height: height,
+                viewFinderTop: viewFinderTop,
+                viewFinderHeight: viewFinderHeight,
+                slideUpDistance: slideUpDistance
+            )
+
+            if isZoomSliderVisible {
+                ZoomSlider(camera: camera, isExpanded: $isZoomSliderExpanded, showLabel: false, closeTimer: $zoomCloseTimer)
+                    .frame(width: width)
+                    .position(x: width / 2, y: viewFinderTop + viewFinderHeight - 18)
+                    .zIndex(5)
+            }
+
+            previewControlsOverlay(
+                width: width,
+                height: height,
+                viewFinderTop: viewFinderTop,
+                viewFinderHeight: viewFinderHeight
+            )
+
+            topToolbar(
+                width: width,
+                height: height,
+                headerHeight: 54,
+                slideUpDistance: slideUpDistance,
+                viewFinderTop: viewFinderTop
+            )
+
+            bottomFooter(
+                width: width,
+                height: height,
+                bottomSafeInset: bottomSafeInset,
+                viewFinderTop: viewFinderTop,
+                viewFinderHeight: viewFinderHeight
+            )
+
+            filmMenuOverlayView()
+        }
+        .frame(width: width, height: height, alignment: .top)
+        .coordinateSpace(name: "CameraScreenSpace")
+        .onPreferenceChange(ZoomButtonCenterYPreferenceKey.self) { y in
+            zoomButtonCenterY = y
+        }
+        .onChangeCompat(of: isFilmMenuOpen) { open in
+            // Slide the camera chrome up as the stock grid opens
+            // (the styleMenuProgress plumbing kept from the
+            // original app) and keep the overlay mounted until its
+            // own close animation reports completion.
+            withAnimation(styleMenuAnimation) {
+                styleMenuProgress = open ? 1 : 0
+            }
+            if open {
+                showFilmMenuOverlay = true
+            }
+        }
+    }
+
+    /// The two-column film stock grid, mounted while
+    /// `showFilmMenuOverlay` (kept mounted through the close
+    /// animation; the overlay's onClosed unmounts it).
+    @ViewBuilder
+    private func filmMenuOverlayView() -> some View {
+        if showFilmMenuOverlay {
+            FilmStockMenuOverlay(
+                stocks: FilmStockID.allCases,
+                selected: Binding(
+                    get: { camera.loadedStockID },
+                    set: { camera.loadedStockID = $0 }
+                ),
+                onSelect: { stock in
+                    camera.loadedStockID = stock
+                },
+                onClose: {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                        isFilmMenuOpen = false
+                    }
+                },
+                isOpen: $isFilmMenuOpen,
+                onClosed: {
+                    showFilmMenuOverlay = false
+                },
+                finalSidePaddingBottomMode: 8,
+                finalBottomInset: 112,
+                startCircleSize: 74
+            )
+            .frame(maxWidth: CGFloat.infinity, maxHeight: CGFloat.infinity)
+            .ignoresSafeArea()
+            .transition(.identity)
+            .animation(AnimationTokens.cameraChromeSpring, value: isFilmMenuOpen)
+            .zIndex(10)
+        } else {
+            EmptyView()
+        }
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = geo.size.width
+            let height = geo.size.height
+            let safeTop = geo.safeAreaInsets.top
+            let bottomSafe = geo.safeAreaInsets.bottom
+
+            cameraContent(width: width, height: height, safeAreaTop: safeTop, bottomSafeInset: bottomSafe)
+        }
+        .background(Color.black)
+        .ignoresSafeArea()
+        .toolbar(.hidden, for: .navigationBar)
+        .onAppear {
+            motion.retain()
+        }
+        .onAppear {
+            // Dismiss any active keyboard (fixes bug where iOS password autofill keyboard stays visible)
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+
+            updateRotation()
+        }
+        .onChangeCompat(of: motion.physicalOrientation) { newOrientation in
+            guard !showSettingsSheet else { return }
+            updateRotation(for: newOrientation)
+            camera.physicalOrientation = newOrientation
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .cameraShutterPressed)) { _ in
+            handleShutterPress()
+        }
+        .onCameraCaptureEvent { event in
+            switch event.phase {
+            case .began:
+                let work = DispatchWorkItem { @MainActor in
+                    didStartVideoFromCameraControl = true
+                    handleVideoPressStart()
+                }
+                cameraControlHoldWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+            case .ended:
+                if didStartVideoFromCameraControl || camera.isRecordingVideo {
+                    handleVideoPressEnd()
+                    didStartVideoFromCameraControl = false
+                } else {
+                    cameraControlHoldWork?.cancel()
+                    handleShutterPress()
+                }
+                cameraControlHoldWork = nil
+            case .cancelled:
+                cameraControlHoldWork?.cancel()
+                cameraControlHoldWork = nil
+                if didStartVideoFromCameraControl {
+                    handleVideoPressEnd()
+                }
+                didStartVideoFromCameraControl = false
+            @unknown default:
+                break
+            }
+        }
+        .onDisappear {
+            motion.release()
+        }
+        // Full page, not a sheet (2026-12-17): the roll and the
+        // shot viewer inside it cover the camera completely, the
+        // session stops while they are up (see the showFilmRoll
+        // change handler), and restarts when the page closes.
+        .fullScreenCover(isPresented: $showFilmRoll, onDismiss: {
+            camera.startSession()
+        }) {
+            FilmRollView()
+        }
+    }
+
+
+    @discardableResult
+    private func updateRotation(for orientation: UIDeviceOrientation? = nil) -> Bool {
+        let orientation = orientation ?? motion.physicalOrientation
+
+        // Determine the target angle for this orientation
+        let targetDegrees: Double
+        switch orientation {
+        case .landscapeLeft:
+            targetDegrees = 90
+        case .landscapeRight:
+            targetDegrees = -90
+        case .portrait:
+            targetDegrees = 0
+        case .portraitUpsideDown:
+            targetDegrees = 180
+        default:
+            return false // Don't change for faceUp, faceDown, or unknown
+        }
+
+        // Get current angle in degrees
+        let currentDegrees = rotationAngle.degrees
+
+        // Find the equivalent target angle that's closest to current angle.
+        // Angles repeat every 360°, so we check target, target+360, and target-360
+        let candidates = [targetDegrees, targetDegrees + 360, targetDegrees - 360]
+        let closest = candidates.min(by: { abs($0 - currentDegrees) < abs($1 - currentDegrees) }) ?? targetDegrees
+
+        guard closest != currentDegrees else { return false }
+        withAnimation(.easeInOut) {
+            rotationAngle = .degrees(closest)
+        }
+        return true
+    }
+}
+
+// MARK: - Compatibility helpers for content transitions
+
+private struct BlurScaleModifier: ViewModifier {
+    var blur: CGFloat
+    var scale: CGFloat
+    var opacity: Double
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(scale)
+            .blur(radius: blur)
+            .opacity(opacity)
+    }
+}
+
+private extension AnyTransition {
+    static var blurScale: AnyTransition {
+        .modifier(
+            active: BlurScaleModifier(blur: 10, scale: 0.85, opacity: 0.0),
+            identity: BlurScaleModifier(blur: 0, scale: 1.0, opacity: 1.0)
+        )
+    }
+}
+
+private struct PreiOS18ContentTransitionCompat: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+        } else {
+            content
+                .transition(.asymmetric(insertion: .blurScale, removal: .blurScale))
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func applyBlurReplaceIfAvailable() -> some View {
+        self
+    }
+
+    // Lightweight type erasure to help the compiler when needed
+    func eraseToAnyView() -> AnyView {
+        AnyView(self)
+    }
+}
+
+// MARK: - Looping Video View (for debug screenshot background)
+
+private struct LoopingVideoView: UIViewRepresentable {
+    let url: URL
+
+    func makeUIView(context: Context) -> LoopingPlayerUIView {
+        LoopingPlayerUIView(url: url)
+    }
+
+    func updateUIView(_ uiView: LoopingPlayerUIView, context: Context) {}
+}
+
+private final class LoopingPlayerUIView: UIView {
+    private var playerLayer: AVPlayerLayer?
+    private var loopObserver: Any?
+    private var sizeObserver: NSKeyValueObservation?
+
+    init(url: URL) {
+        super.init(frame: .zero)
+        clipsToBounds = true
+
+        let player = AVPlayer(url: url)
+        player.actionAtItemEnd = .none
+
+        let layer = AVPlayerLayer(player: player)
+        layer.videoGravity = .resize // We size the layer manually for top-alignment
+        self.layer.addSublayer(layer)
+        self.playerLayer = layer
+
+        sizeObserver = player.currentItem?.observe(\.presentationSize, options: [.new, .initial]) { [weak self] _, _ in
+            DispatchQueue.main.async {
+                self?.setNeedsLayout()
+            }
+        }
+
+        loopObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: player.currentItem,
+            queue: .main
+        ) { _ in
+            player.seek(to: .zero)
+            player.play()
+        }
+
+        player.play()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let playerLayer else { return }
+        let videoSize = playerLayer.player?.currentItem?.presentationSize ?? .zero
+        guard videoSize.width > 0, videoSize.height > 0 else {
+            playerLayer.frame = bounds
+            return
+        }
+        // Aspect-fill, top-aligned
+        let scale = max(bounds.width / videoSize.width, bounds.height / videoSize.height)
+        let scaledWidth = videoSize.width * scale
+        let scaledHeight = videoSize.height * scale
+        playerLayer.frame = CGRect(
+            x: (bounds.width - scaledWidth) / 2,
+            y: 0,
+            width: scaledWidth,
+            height: scaledHeight
+        )
+    }
+
+    deinit {
+        if let obs = loopObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        sizeObserver?.invalidate()
+    }
+}
+
+// Make onChangeCompat visible to other files (internal by default)
+extension View {
+    // Compatibility wrapper for onChange to silence iOS 17 warnings
+    @ViewBuilder
+    func onChangeCompat<V: Equatable>(of value: V, perform action: @escaping (V) -> Void) -> some View {
+        if #available(iOS 17.0, *) {
+            self.onChange(of: value) { _, newValue in
+                action(newValue)
+            }
+        } else {
+            self.onChange(of: value, perform: action)
+        }
+    }
+}
+
