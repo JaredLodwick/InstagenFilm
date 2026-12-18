@@ -1621,7 +1621,7 @@ struct FilmStageView: UIViewRepresentable {
 /// and mode changes resize the stage without SwiftUI re-invoking
 /// updateUIView for a pure frame change (the same trap
 /// ZoomableImageView's bounds observation works around).
-private final class StageContainerView: UIView {
+final class StageContainerView: UIView {
     var onLayout: (() -> Void)?
 
     override func layoutSubviews() {
