@@ -98,23 +98,35 @@ struct FilmRollView: View {
                     .foregroundStyle(.white)
                 }
             }
-            .fullScreenCover(item: selectedShotBinding,
-                             onDismiss: { heroSource = nil }) { shot in
-                FilmShotViewer(shotIDs: store.shots.map(\.id),
-                               initialShotID: shot.id,
-                               heroSource: heroSource)
+        }
+        // The viewer is an overlay over the whole stack (nav bar
+        // included), NOT a cover: a cover's own slide transition
+        // ran underneath its hero animation and ate it, and
+        // stacked a second animation on the fly-home (Jared's
+        // test recording, 2026-12-18). As an overlay there is no
+        // presentation animation at all - the hero IS the
+        // presentation, the grid stays visible beneath the entry,
+        // and the exit flies back into the real cell. The
+        // original Instagen app presented its MediaViewer the
+        // same way.
+        .overlay {
+            if let selectedShotID {
+                FilmShotViewer(
+                    shotIDs: store.shots.map(\.id),
+                    initialShotID: selectedShotID,
+                    heroSource: heroSource,
+                    onClose: {
+                        var transaction = Transaction()
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) {
+                            self.selectedShotID = nil
+                            heroSource = nil
+                        }
+                    })
+                .transition(.identity)
+                .zIndex(1)
             }
         }
-    }
-
-    /// FilmShot is not Hashable-for-presentation friendly across
-    /// mutations, so present by id and let the viewer observe the
-    /// store.
-    private var selectedShotBinding: Binding<FilmShot?> {
-        Binding(
-            get: { selectedShotID.flatMap { store.shot(id: $0) } },
-            set: { selectedShotID = $0?.id }
-        )
     }
 }
 
