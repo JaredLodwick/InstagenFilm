@@ -27,6 +27,13 @@ struct FilmRollView: View {
     @EnvironmentObject private var store: FilmRollStore
     @Environment(\.dismiss) private var dismiss
     @State private var selectedShotID: UUID?
+    /// Global frames of the grid cells, reported up by the cells
+    /// themselves - the viewer's entry hero starts from the
+    /// tapped cell's frame.
+    @State private var cellFrames: [UUID: CGRect] = [:]
+    /// The tapped cell's frame + image, handed to the viewer for
+    /// its hero; cleared when the viewer closes.
+    @State private var heroSource: FilmShotViewer.HeroSource?
 
     private let columns = [
         GridItem(.flexible(), spacing: 2),
@@ -48,10 +55,27 @@ struct FilmRollView: View {
                         LazyVGrid(columns: columns, spacing: 2) {
                             ForEach(store.shots) { shot in
                                 FilmShotCell(shot: shot)
-                                    .onTapGesture { selectedShotID = shot.id }
+                                    .onTapGesture {
+                                        // Snapshot the cell's frame and
+                                        // image for the viewer's hero
+                                        // before presenting it.
+                                        if let frame = cellFrames[shot.id],
+                                           let image = FilmFileImage.downsampledImage(
+                                               at: store.url(for: shot.developedFilename ?? shot.previewFilename),
+                                               maxPixelSize: 800) {
+                                            heroSource = FilmShotViewer.HeroSource(frame: frame,
+                                                                                    image: image)
+                                        } else {
+                                            heroSource = nil
+                                        }
+                                        selectedShotID = shot.id
+                                    }
                             }
                         }
                         .padding(2)
+                        .onPreferenceChange(CellFramePreferenceKey.self) { frames in
+                            cellFrames = frames
+                        }
                     }
                 }
             }
@@ -74,9 +98,11 @@ struct FilmRollView: View {
                     .foregroundStyle(.white)
                 }
             }
-            .fullScreenCover(item: selectedShotBinding) { shot in
+            .fullScreenCover(item: selectedShotBinding,
+                             onDismiss: { heroSource = nil }) { shot in
                 FilmShotViewer(shotIDs: store.shots.map(\.id),
-                               initialShotID: shot.id)
+                               initialShotID: shot.id,
+                               heroSource: heroSource)
             }
         }
     }
@@ -89,6 +115,16 @@ struct FilmRollView: View {
             get: { selectedShotID.flatMap { store.shot(id: $0) } },
             set: { selectedShotID = $0?.id }
         )
+    }
+}
+
+/// Grid cell frames (window coordinates), keyed by shot - the
+/// raw material for the viewer's thumbnail hero.
+private struct CellFramePreferenceKey: PreferenceKey {
+    static var defaultValue: [UUID: CGRect] = [:]
+    static func reduce(value: inout [UUID: CGRect],
+                       nextValue: () -> [UUID: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
     }
 }
 
@@ -139,6 +175,13 @@ private struct FilmShotCell: View {
             }
         }
         .background(Color.white.opacity(0.05))
+        .background {
+            GeometryReader { geo in
+                Color.clear
+                    .preference(key: CellFramePreferenceKey.self,
+                                value: [shot.id: geo.frame(in: .global)])
+            }
+        }
     }
 
     /// Developed print if we have one, else the preview thumbnail of

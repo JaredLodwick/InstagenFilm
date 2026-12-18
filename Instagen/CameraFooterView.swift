@@ -267,18 +267,6 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
                     }
                     .frame(width: 56, height: 56)
                     .contentShape(Rectangle())
-                    .overlay(alignment: .topTrailing) {
-                        if rollStore.developingCount > 0 {
-                            Text("\(rollStore.developingCount)")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 5)
-                                .frame(minWidth: 18, minHeight: 18)
-                                .background(Capsule().fill(Color.orange))
-                                .offset(x: 4, y: -4)
-                                .allowsHitTesting(false)
-                        }
-                    }
                     .offset(x: shouldHideAccessoryButtons ? -80 : 0)
                     .opacity(shouldHideAccessoryButtons ? 0 : 1)
                     .allowsHitTesting(!shouldHideAccessoryButtons)

@@ -2,27 +2,51 @@
 //  FilmShotViewer.swift
 //  InstagenFilm
 //
-//  The full-page shot viewer, restored 2026-12-17 from the
+//  The full-page shot viewer. First restored 2026-12-17 from the
 //  original Instagen app's MediaViewer design (see
 //  src/Instagen/MediaViewer.swift - 3,331 lines, deleted in the
-//  fork surgery, REMOVALS.md §2) at Jared's direction. The old
-//  roll detail was a sheet with its own chrome; he could tell it
-//  was not his viewer. This shell follows the original: a
+//  fork surgery, REMOVALS.md section 2) at Jared's direction: a
 //  full-screen cover instead of a sheet (the camera session
 //  stops while the roll is up - see CameraPreview), an X close
 //  button top-left, a centered date pill, an ellipsis menu
 //  top-right (Share / Delete), and paging across the roll's
 //  shots in a page-style TabView.
 //
-//  Each page follows the iOS Photos arrangement from Jared's
-//  reference video: the print sits centered, vertically and
-//  horizontally, in a stage exactly one screen tall, and the
-//  record (title/date/stock), the Stages card, Diagnostics, Lab
-//  Controls and the action stack all live below the fold -
-//  scroll the photo up to reach them. The per-shot sections are
-//  the fork's own (Stages grid, Lab Controls, share zip),
-//  carried over from the retired sheet detail view with their
-//  behavior unchanged.
+//  Rebuilt 2026-12-18 around the original viewer's own
+//  interaction core, which the first restoration only imitated
+//  in outline (Jared: "our viewer is not the same one that I
+//  had in the original app" - he was right). What came back:
+//
+//  - The thumbnail hero: the tapped roll cell's frame and image
+//    are passed in, and the print flies from the cell into the
+//    stage on entry (cover-fill in the cell morphing to the
+//    stage's fit, corner radius 6 -> 0). A pull-down dismissal
+//    flies it back into the cell.
+//  - The original's vertical-drag state machine
+//    (VerticalDragObserver in the source app, reborn as
+//    FilmStageView's pan handling): the page is two-state.
+//    FIXED: the print sits in a one-screen stage, not
+//    scrollable; pull down to dismiss (the original's exact
+//    thresholds: 150pt point of no return, flick 800, 400 with
+//    50pt, slow drag 80), swipe up past 60 to open the record.
+//    DETAILS: the record (title/date/stock, Stages,
+//    Diagnostics, Lab Controls, actions) scrolls freely under
+//    a shrunken print header; scrolling back to the top and
+//    pulling a little further returns to FIXED. Springs are
+//    the original's: 0.42/0.95 for state changes, the 0.3/0.6
+//    bounce for a failed dismissal, drag scale
+//    max(0.9, 1 - dy/H * 0.2), corner radius to 36.
+//  - Rotation: the interface may rotate only in FIXED mode
+//    (OrientationGate follows the page mode); in DETAILS the
+//    gate locks portrait, per Jared's Photos reference - the
+//    scroll locks the orientation with it.
+//  - Pinch / double-tap zoom lives in the stage itself
+//    (FilmStageView), down to grain level, persistent - while
+//    zoomed, vertical pans move the image, never the modes.
+//
+//  The per-shot sections (Stages grid, Lab Controls, share
+//  zip) are the fork's own, carried over with their behavior
+//  unchanged; they live in the DETAILS scroll now.
 //
 
 import SwiftUI
@@ -33,6 +57,15 @@ struct FilmShotViewer: View {
     /// opens; pages resolve their shots live from the store.
     let shotIDs: [UUID]
     let initialShotID: UUID
+    /// Where the tapped roll cell sits (window coordinates) and
+    /// what it shows, for the entry/exit hero. Nil when the roll
+    /// could not provide them (the viewer then opens plainly).
+    let heroSource: HeroSource?
+
+    struct HeroSource {
+        let frame: CGRect
+        let image: UIImage
+    }
 
     @EnvironmentObject private var store: FilmRollStore
     @Environment(\.dismiss) private var dismiss
@@ -43,10 +76,14 @@ struct FilmShotViewer: View {
     /// keyed by shot, for the toolbar menu's Share item.
     @State private var shareURLs: [UUID: URL] = [:]
     @State private var showDeleteConfirm = false
+    /// The toolbar fades in behind the hero on entry (instant
+    /// when there is no hero).
+    @State private var chromeVisible = false
 
-    init(shotIDs: [UUID], initialShotID: UUID) {
+    init(shotIDs: [UUID], initialShotID: UUID, heroSource: HeroSource? = nil) {
         self.shotIDs = shotIDs
         self.initialShotID = initialShotID
+        self.heroSource = heroSource
         _orderedIDs = State(initialValue: shotIDs)
         _selectedID = State(initialValue: initialShotID)
     }
@@ -59,6 +96,8 @@ struct FilmShotViewer: View {
                 ForEach(orderedIDs, id: \.self) { id in
                     FilmShotPage(
                         shotID: id,
+                        isSelected: id == selectedID,
+                        heroSource: id == initialShotID ? heroSource : nil,
                         onClose: { dismiss() },
                         onDeleted: { handleDeleted(id) },
                         onShareReady: { url in
@@ -80,6 +119,7 @@ struct FilmShotViewer: View {
                     }
                     .labelStyle(.iconOnly)
                     .foregroundStyle(.white)
+                    .opacity(chromeVisible ? 1 : 0)
                 }
                 ToolbarItem(placement: .principal) {
                     if let shot = selectedShot {
@@ -107,6 +147,7 @@ struct FilmShotViewer: View {
                     }
                     .buttonStyle(GlassCircleButtonStyle())
                     .foregroundStyle(.white)
+                    .opacity(chromeVisible ? 1 : 0)
                 }
             }
             .alert("Delete this shot?", isPresented: $showDeleteConfirm) {
@@ -120,9 +161,18 @@ struct FilmShotViewer: View {
                 Text("The developed print is removed. The negative is removed too, unless a re-developed entry still uses it.")
             }
         }
-        // The viewer is the one place the app may rotate (as it
-        // was in the sheet detail it replaces).
-        .onAppear { OrientationGate.set(.allButUpsideDown) }
+        .onAppear {
+            if heroSource == nil {
+                chromeVisible = true
+            } else {
+                withAnimation(.easeIn(duration: 0.25).delay(0.3)) {
+                    chromeVisible = true
+                }
+            }
+        }
+        // Pages drive the orientation gate by mode while the
+        // viewer is up; leaving restores the app-wide portrait
+        // lock whatever mode the last page was in.
         .onDisappear { OrientationGate.set(.portrait) }
     }
 
@@ -140,15 +190,28 @@ struct FilmShotViewer: View {
     }
 }
 
-/// One page of the viewer: a single shot. The photo stage fills
-/// the first screen; everything else is below the fold in the
-/// same scroll. Presentation, chrome and paging live in
-/// FilmShotViewer; the page reports its share zip up and asks
-/// the shell to close or step aside when it is deleted.
+/// One page of the viewer: a single shot, in two modes.
+///
+/// FIXED is the original viewer's collapsed state and the iOS
+/// Photos opening state: the print centered in a stage exactly
+/// one screen tall, nothing scrollable, pull down to dismiss,
+/// swipe up to open the record, device rotation allowed.
+/// DETAILS is the expanded state: the print shrinks to a header
+/// and the record scrolls beneath it; orientation locks to
+/// portrait; pulling past the top returns to FIXED.
+///
+/// Presentation, chrome and paging live in FilmShotViewer; the
+/// page reports its share zip up and asks the shell to close or
+/// step aside when it is deleted.
 private struct FilmShotPage: View {
     let shotID: UUID
-    /// Close the viewer (back to the roll) - used after a
-    /// re-develop run starts.
+    /// Only the selected page drives the orientation gate and
+    /// plays the entry hero (the TabView keeps neighbours alive).
+    let isSelected: Bool
+    /// The tapped cell's frame + image, initial page only.
+    let heroSource: FilmShotViewer.HeroSource?
+    /// Close the viewer (back to the roll) - used by the drag
+    /// dismissal and after a re-develop run starts.
     let onClose: () -> Void
     /// This shot was deleted from inside the page.
     let onDeleted: () -> Void
@@ -157,6 +220,26 @@ private struct FilmShotPage: View {
 
     @EnvironmentObject private var store: FilmRollStore
     @EnvironmentObject private var lab: DevelopmentQueue
+
+    /// The page's two states (see the type comment).
+    private enum PageMode { case fixed, details }
+    @State private var mode: PageMode = .fixed
+
+    /// The fixed mode's vertical drag, driven by FilmStageView's
+    /// pan recognizer exactly as the original's
+    /// VerticalDragObserver drove its page.
+    @State private var dragTranslation: CGSize = .zero
+
+    // Entry / exit hero state. heroProgress 0 = the print sits
+    // in the tapped cell, 1 = it fills its stage.
+    @State private var heroVisible = false
+    @State private var heroProgress: CGFloat = 1
+    @State private var entryHeroPlayed = false
+    @State private var exiting = false
+    /// The drag offset captured at the dismissal fling, blended
+    /// out as the hero flies home so the handoff doesn't jump.
+    @State private var exitDragStart: CGFloat = 0
+    @State private var exitDragBlend: CGFloat = 0
 
     @State private var showDeleteConfirmation = false
     @State private var redevelopedNotice = false
@@ -173,6 +256,9 @@ private struct FilmShotPage: View {
     /// inside the Stages card, read from the file header; 2:3
     /// until known, then the file's true shape.
     @State private var expandedStageAspect: CGFloat = 2.0 / 3.0
+    /// Display aspect (width / height) of the DETAILS header
+    /// print, from its file header; 2:3 until known.
+    @State private var headerAspect: CGFloat = 2.0 / 3.0
 
     /// The stages the Stages section switches between, in picker
     /// order: the "normal photo" (Apple's processed rendering of
@@ -195,7 +281,7 @@ private struct FilmShotPage: View {
     var body: some View {
         Group {
             if let shot {
-                pageContent(for: shot)
+                pageRoot(for: shot)
             } else {
                 // Deleted elsewhere (or from this view's own action).
                 ContentUnavailableView("Shot removed", systemImage: "film.slash")
@@ -215,91 +301,367 @@ private struct FilmShotPage: View {
                     imageURL: store.url(for: developed))
             }
         }
+        .task(id: shotID) {
+            // The share zip is page-level work now (it used to hang
+            // off the stage): it builds in whichever mode the page
+            // is in and reports up for the toolbar menu.
+            shareZipURL = nil
+            if let shot, case .developed = shot.state {
+                shareZipURL = buildShareZip(for: shot)
+            }
+            onShareReady(shareZipURL)
+        }
+        .task(id: shotID) {
+            if let shot, let aspect = fileAspect(displayURL(for: shot)) {
+                headerAspect = aspect
+            }
+        }
+        .onAppear { applyOrientation() }
+        .onChange(of: isSelected) { _, _ in applyOrientation() }
+        .onChange(of: mode) { _, _ in applyOrientation() }
+    }
+
+    /// Rotation follows the mode, Photos-style: the fixed stage
+    /// may rotate with the device, the details scroll may not.
+    /// Only the selected page drives the gate - the TabView
+    /// keeps neighbouring pages alive off-screen.
+    private func applyOrientation() {
+        guard isSelected else { return }
+        OrientationGate.set(mode == .fixed ? .allButUpsideDown : .portrait)
     }
 
     @ViewBuilder
-    private func pageContent(for shot: FilmShot) -> some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                // The photo stage: exactly one screen tall, the
-                // print centered in it vertically and horizontally
-                // (ZoomableImageView fits and centers inside its
-                // frame; pinch / double-tap zoom down to grain
-                // level). Everything else starts below the fold -
-                // scroll the photo up to reach it, the iOS Photos
-                // arrangement from Jared's reference video.
-                ZoomableImageView(url: displayURL(for: shot))
-                    .frame(maxWidth: .infinity)
-                    .containerRelativeFrame(.vertical)
-                    .background(Color.black)
-                    .task(id: shot.id) {
-                        shareZipURL = nil
-                        if case .developed = shot.state {
-                            shareZipURL = buildShareZip(for: shot)
-                        }
-                        onShareReady(shareZipURL)
-                    }
-
-                VStack(alignment: .leading, spacing: 16) {
-                    // Title + capture record sit directly under the
-                    // print, above the Stages card (2026-12-17).
-                    metadata(for: shot)
-
-                    stagesSection(for: shot)
-
-                    diagnosticsSection(for: shot)
-
-                    if case .developed = shot.state, showLabControls {
-                        // Closed by default; the Re-develop button in the
-                        // action stack below opens this panel. Running it
-                        // closes the viewer back to the roll.
-                        LabControlsView(shot: shot) {
-                            onClose()
-                        }
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                    }
-
-                    if case .developed = shot.state {
-                        actions(for: shot)
-                    } else if case .failed(let message) = shot.state {
-                        Label(message, systemImage: "exclamationmark.triangle")
-                            .font(.footnote)
-                            .foregroundStyle(.orange)
-                        deleteButton()
-                    } else {
-                        // Queued / developing: development is automatic and
-                        // continues in the background; nothing to do here
-                        // but watch, or throw the shot away.
-                        HStack(spacing: 8) {
-                            if case .developing(let progress) = shot.state {
-                                ProgressView(value: progress)
-                                    .tint(.white)
-                                Text("\(Int(progress * 100))%")
-                                    .font(.footnote.monospacedDigit())
-                                if let started = shot.developmentStartedAt {
-                                    ElapsedLabel(since: started)
-                                        .font(.footnote)
-                                }
-                            } else {
-                                ProgressView()
-                                    .tint(.white)
-                                Text("Waiting in the lab queue")
-                                    .font(.footnote)
-                            }
-                        }
-                        .foregroundStyle(.white.opacity(0.8))
-                        deleteButton()
-                    }
-
-                    if redevelopedNotice {
-                        Text("Re-development queued - the new print appears as its own entry on the roll. The negative and this print are kept.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
+    private func pageRoot(for shot: FilmShot) -> some View {
+        GeometryReader { geo in
+            ZStack {
+                Color.black
+                switch mode {
+                case .fixed:
+                    fixedStage(for: shot, in: geo.size)
+                        .transition(.opacity)
+                case .details:
+                    detailsScroll(for: shot, in: geo.size)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-                .padding(16)
+                if heroVisible, let heroSource {
+                    heroOverlay(heroSource,
+                                in: geo.size,
+                                origin: geo.frame(in: .global).origin)
+                }
+            }
+            .animation(.spring(response: 0.42, dampingFraction: 0.95), value: mode)
+        }
+    }
+
+    // MARK: - Fixed mode
+
+    /// The one-screen stage: the print centered, the drag visuals
+    /// (offset, scale, corner radius) computed exactly as the
+    /// original viewer computed them from its drag translation.
+    @ViewBuilder
+    private func fixedStage(for shot: FilmShot, in size: CGSize) -> some View {
+        let dy = dragTranslation.height
+        let down = max(0, dy)
+        let dragScale = max(0.9, 1.0 - (down / max(1, size.height)) * 0.2)
+        let cornerRadius = 36 * min(down / 250, 1)
+        let yOffset = dy >= 0 ? dy : dy * 0.3
+        ZStack(alignment: .bottom) {
+            FilmStageView(url: displayURL(for: shot),
+                          dragTranslation: $dragTranslation,
+                          cornerRadius: cornerRadius,
+                          onDragEnded: handleDragEnded)
+                .frame(width: size.width, height: size.height)
+                .opacity(heroVisible ? 0 : 1)
+            if !isDeveloped(shot) {
+                stateOverlay(for: shot)
+                    .padding(.bottom, 28)
+                    .opacity(heroVisible ? 0 : 1)
             }
         }
+        .offset(y: yOffset)
+        .scaleEffect(dragScale)
+        .animation(.interactiveSpring(response: 0.3, dampingFraction: 0.95),
+                   value: dragTranslation)
+        .onAppear { playEntryHero() }
+    }
+
+    private func isDeveloped(_ shot: FilmShot) -> Bool {
+        if case .developed = shot.state { return true }
+        return false
+    }
+
+    /// The development state as a small floating capsule over the
+    /// fixed stage (the full state rows, with delete, live in
+    /// the details scroll).
+    @ViewBuilder
+    private func stateOverlay(for shot: FilmShot) -> some View {
+        HStack(spacing: 8) {
+            switch shot.state {
+            case .developing(let progress):
+                ProgressView(value: progress)
+                    .tint(.white)
+                    .frame(width: 90)
+                Text("\(Int(progress * 100))%")
+                    .font(.footnote.monospacedDigit())
+                if let started = shot.developmentStartedAt {
+                    ElapsedLabel(since: started)
+                        .font(.footnote)
+                }
+            case .failed(let message):
+                Image(systemName: "exclamationmark.triangle")
+                Text(message)
+                    .font(.footnote)
+                    .lineLimit(1)
+            default:
+                ProgressView()
+                    .tint(.white)
+                Text("Waiting in the lab queue")
+                    .font(.footnote)
+            }
+        }
+        .foregroundStyle(.white.opacity(0.9))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Capsule().fill(Color.black.opacity(0.55)))
+    }
+
+    /// The fixed mode's drag state machine - the original
+    /// viewer's handleVerticalDragEnded, thresholds and springs
+    /// intact, with its two exits renamed: dismiss (with the
+    /// hero flying home when there is one) and expand (which
+    /// opens the DETAILS scroll instead of a prompt panel).
+    private func handleDragEnded(_ translation: CGSize, velocity: CGSize) {
+        let y = translation.height
+        let vY = velocity.height
+
+        let shouldDismiss = y > 150
+            || (vY > 800 && y > 20)
+            || (vY > 400 && y > 50)
+            || (y > 80 && vY >= 0)
+
+        if shouldDismiss {
+            let generator = UIImpactFeedbackGenerator(style: .light)
+            generator.prepare()
+            generator.impactOccurred()
+            if heroSource != nil {
+                exitWithHero(fromDrag: translation)
+            } else {
+                // The original's fling: keep travelling with the
+                // flick's momentum, then close.
+                withAnimation(.easeOut(duration: 0.2)) {
+                    dragTranslation.height += max(200, vY * 0.15)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    onClose()
+                }
+            }
+        } else if y < -60 || (y < 0 && vY < -600) {
+            // Swipe up: open the record.
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.95)) {
+                mode = .details
+                dragTranslation = .zero
+            }
+        } else {
+            // Settle back, with the original's elastic bounce for
+            // a dismissal that didn't reach its threshold.
+            let shouldBounce = y > 40
+            withAnimation(.spring(response: shouldBounce ? 0.3 : 0.42,
+                                  dampingFraction: shouldBounce ? 0.6 : 0.95)) {
+                dragTranslation = .zero
+            }
+        }
+    }
+
+    // MARK: - Details mode
+
+    /// The record: a shrunken print header over the scrolling
+    /// sections. Scrolling back to the top and pulling a little
+    /// further hands the page back to FIXED.
+    @ViewBuilder
+    private func detailsScroll(for shot: FilmShot, in size: CGSize) -> some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                ZoomableImageView(url: displayURL(for: shot))
+                    .frame(width: size.width,
+                           height: min(size.width / max(headerAspect, 0.2),
+                                       size.height * 0.55))
+                    .background(Color.black)
+                detailsColumn(for: shot)
+                    .padding(16)
+            }
+        }
+        .onScrollGeometryChange(for: CGFloat.self) { geo in
+            geo.contentOffset.y + geo.contentInsets.top
+        } action: { _, offset in
+            if offset < -55 {
+                exitDetails()
+            }
+        }
+    }
+
+    private func exitDetails() {
+        guard mode == .details else { return }
+        let generator = UIImpactFeedbackGenerator(style: .light)
+        generator.prepare()
+        generator.impactOccurred(intensity: 0.5)
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.95)) {
+            mode = .fixed
+        }
+    }
+
+    /// Everything below the print, in the order the sheet-era
+    /// detail and the first viewer restoration used: the record
+    /// lines, the Stages card, Diagnostics, Lab Controls (closed
+    /// until Re-develop opens them) and the action stack, with
+    /// the state rows for shots still in the lab.
+    @ViewBuilder
+    private func detailsColumn(for shot: FilmShot) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            metadata(for: shot)
+
+            stagesSection(for: shot)
+
+            diagnosticsSection(for: shot)
+
+            if case .developed = shot.state, showLabControls {
+                // Closed by default; the Re-develop button in the
+                // action stack below opens this panel. Running it
+                // closes the viewer back to the roll.
+                LabControlsView(shot: shot) {
+                    onClose()
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
+            if case .developed = shot.state {
+                actions(for: shot)
+            } else if case .failed(let message) = shot.state {
+                Label(message, systemImage: "exclamationmark.triangle")
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+                deleteButton()
+            } else {
+                // Queued / developing: development is automatic and
+                // continues in the background; nothing to do here
+                // but watch, or throw the shot away.
+                HStack(spacing: 8) {
+                    if case .developing(let progress) = shot.state {
+                        ProgressView(value: progress)
+                            .tint(.white)
+                        Text("\(Int(progress * 100))%")
+                            .font(.footnote.monospacedDigit())
+                        if let started = shot.developmentStartedAt {
+                            ElapsedLabel(since: started)
+                                .font(.footnote)
+                        }
+                    } else {
+                        ProgressView()
+                            .tint(.white)
+                        Text("Waiting in the lab queue")
+                            .font(.footnote)
+                    }
+                }
+                .foregroundStyle(.white.opacity(0.8))
+                deleteButton()
+            }
+
+            if redevelopedNotice {
+                Text("Re-development queued - the new print appears as its own entry on the roll. The negative and this print are kept.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    // MARK: - Hero
+
+    /// Entry: the print flies from the tapped cell into the
+    /// stage. Runs once, on the initial page only.
+    private func playEntryHero() {
+        guard heroSource != nil, !entryHeroPlayed else { return }
+        entryHeroPlayed = true
+        heroVisible = true
+        heroProgress = 0
+        withAnimation(.spring(response: 0.5, dampingFraction: 0.86)) {
+            heroProgress = 1
+        } completion: {
+            heroVisible = false
+        }
+    }
+
+    /// Exit by drag: the hero takes over from the dragged stage
+    /// (its offset blended out so the handoff doesn't jump) and
+    /// flies back into the cell; then the cover closes.
+    private func exitWithHero(fromDrag translation: CGSize) {
+        exiting = true
+        exitDragStart = translation.height
+        exitDragBlend = 1
+        heroVisible = true
+        heroProgress = 1
+        dragTranslation = .zero
+        withAnimation(.easeIn(duration: 0.3)) {
+            heroProgress = 0
+            exitDragBlend = 0
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            onClose()
+        }
+    }
+
+    /// The hero image at heroProgress: its container interpolates
+    /// between the tapped cell's frame and the stage's fit rect,
+    /// and the image inside interpolates between the cell's
+    /// cover-fill and the stage's fit - the two ends are the same
+    /// photograph, so the morph never stretches it.
+    @ViewBuilder
+    private func heroOverlay(_ hero: FilmShotViewer.HeroSource,
+                             in size: CGSize,
+                             origin: CGPoint) -> some View {
+        let t = heroProgress
+        let iw = max(hero.image.size.width, 1)
+        let ih = max(hero.image.size.height, 1)
+        // The stage's fit rect, in page coordinates.
+        let fitScale = min(size.width / iw, size.height / ih)
+        let fitSize = CGSize(width: iw * fitScale, height: ih * fitScale)
+        let fitRect = CGRect(x: (size.width - fitSize.width) / 2,
+                             y: (size.height - fitSize.height) / 2,
+                             width: fitSize.width, height: fitSize.height)
+        // The cell's frame, converted from window coordinates.
+        let src = CGRect(x: hero.frame.minX - origin.x,
+                         y: hero.frame.minY - origin.y,
+                         width: hero.frame.width, height: hero.frame.height)
+        // The image's cover-fill inside the cell.
+        let coverScale = max(src.width / iw, src.height / ih)
+        let coverSize = CGSize(width: iw * coverScale, height: ih * coverScale)
+        let coverOrigin = CGPoint(x: (src.width - coverSize.width) / 2,
+                                  y: (src.height - coverSize.height) / 2)
+        let cRect = CGRect(x: lerp(src.minX, fitRect.minX, t),
+                           y: lerp(src.minY, fitRect.minY, t),
+                           width: lerp(src.width, fitRect.width, t),
+                           height: lerp(src.height, fitRect.height, t))
+        let iSize = CGSize(width: lerp(coverSize.width, fitSize.width, t),
+                           height: lerp(coverSize.height, fitSize.height, t))
+        let iOrigin = CGPoint(x: lerp(coverOrigin.x, 0, t),
+                              y: lerp(coverOrigin.y, 0, t))
+        ZStack(alignment: .topLeading) {
+            Image(uiImage: hero.image)
+                .resizable()
+                .frame(width: iSize.width, height: iSize.height)
+                .offset(x: iOrigin.x, y: iOrigin.y)
+        }
+        .frame(width: cRect.width, height: cRect.height)
+        .clipShape(RoundedRectangle(cornerRadius: lerp(6, 0, t),
+                                    style: .continuous))
+        .position(x: cRect.midX, y: cRect.midY)
+        .offset(y: exiting ? exitDragStart * exitDragBlend : 0)
+        .scaleEffect(exiting
+            ? 1 - 0.08 * exitDragBlend * min(max(exitDragStart, 0) / 300, 1)
+            : 1)
+        .allowsHitTesting(false)
+    }
+
+    private func lerp(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat {
+        a + (b - a) * t
     }
 
     /// The roll file backing one Stages tab, when the shot has it.
@@ -806,3 +1168,364 @@ private struct FilmShotPage: View {
     }
 }
 
+
+
+// MARK: - Stage
+
+/// The fixed mode's stage: the print fitted to the screen,
+/// with the viewer's gestures living on it directly - the role
+/// the original app's VerticalDragObserver played, rebuilt
+/// around a plain image view instead of a zoom scroll view so
+/// one coordinator owns both the mode drag and the zoom:
+///
+/// - one-finger vertical pan (when not zoomed) drives the
+///   page's drag translation, with the original's direction
+///   commitment (10pt to decide; vertical when |dy| is 60%+ of
+///   the movement) and its pager lock (the TabView's scroll
+///   view, found by walking up, is disabled while a vertical
+///   drag is committed, so paging never fights the drag);
+/// - pinch zooms persistently, anchored at the pinch centroid,
+///   clamped to about 12 screen points per image pixel (the
+///   same ceiling ZoomableImageView uses); double-tap toggles
+///   fit / 2.5x at the tap point;
+/// - while zoomed, the same one-finger pan moves the image
+///   instead of the page.
+struct FilmStageView: UIViewRepresentable {
+    let url: URL?
+    @Binding var dragTranslation: CGSize
+    var cornerRadius: CGFloat = 0
+    var onDragEnded: (CGSize, CGSize) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeUIView(context: Context) -> StageContainerView {
+        let view = StageContainerView()
+        view.backgroundColor = .clear
+        let imageView = UIImageView()
+        imageView.contentMode = .scaleToFill
+        // EDR rendering, as in ZoomableImageView: an HDR master
+        // shows its gain map here too. SDR images are unaffected.
+        imageView.preferredImageDynamicRange = .high
+        imageView.layer.masksToBounds = true
+        imageView.isUserInteractionEnabled = false
+        view.addSubview(imageView)
+
+        let coordinator = context.coordinator
+        coordinator.container = view
+        coordinator.imageView = imageView
+        view.onLayout = { [weak coordinator] in coordinator?.layout() }
+
+        let pan = UIPanGestureRecognizer(target: coordinator,
+                                         action: #selector(Coordinator.handlePan(_:)))
+        pan.delegate = coordinator
+        pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = false
+        view.addGestureRecognizer(pan)
+
+        let pinch = UIPinchGestureRecognizer(target: coordinator,
+                                             action: #selector(Coordinator.handlePinch(_:)))
+        pinch.delegate = coordinator
+        pinch.cancelsTouchesInView = false
+        view.addGestureRecognizer(pinch)
+
+        let doubleTap = UITapGestureRecognizer(target: coordinator,
+                                               action: #selector(Coordinator.handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        doubleTap.delegate = coordinator
+        view.addGestureRecognizer(doubleTap)
+
+        return view
+    }
+
+    func updateUIView(_ uiView: StageContainerView, context: Context) {
+        context.coordinator.parent = self
+        context.coordinator.setCornerRadius(cornerRadius)
+        context.coordinator.load(url: url)
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: FilmStageView
+        weak var container: StageContainerView?
+        weak var imageView: UIImageView?
+        private var loadedURL: URL?
+        private var image: UIImage?
+
+        // Fit + zoom state. The image view's bounds are the fit
+        // size, its center carries the pan offset, and its
+        // transform carries the zoom.
+        private var fitSize: CGSize = .zero
+        private var fitScale: CGFloat = 1
+        private var zoomScale: CGFloat = 1
+        private var pinchStartScale: CGFloat = 1
+        private var panStartCenter: CGPoint = .zero
+
+        // Mode-drag direction commitment (the original's).
+        private enum Direction { case undetermined, vertical, horizontal }
+        private var direction: Direction = .undetermined
+        private var didHaptic = false
+        private weak var pagerScrollView: UIScrollView?
+
+        init(parent: FilmStageView) {
+            self.parent = parent
+        }
+
+        // MARK: Loading + layout
+
+        func load(url: URL?) {
+            guard loadedURL != url else { return }
+            loadedURL = url
+            guard let url else { return }
+            Task.detached(priority: .userInitiated) {
+                let image = UIImage(contentsOfFile: url.path)
+                await MainActor.run { [weak self] in
+                    guard let self, self.loadedURL == url else { return }
+                    self.image = image
+                    self.imageView?.image = image
+                    self.zoomScale = 1
+                    self.layout()
+                }
+            }
+        }
+
+        func setCornerRadius(_ radius: CGFloat) {
+            imageView?.layer.cornerRadius = radius
+        }
+
+        func layout() {
+            guard let container, let imageView, let image,
+                  container.bounds.width > 0, container.bounds.height > 0
+            else { return }
+            fitScale = min(container.bounds.width / max(image.size.width, 1),
+                           container.bounds.height / max(image.size.height, 1))
+            fitSize = CGSize(width: image.size.width * fitScale,
+                             height: image.size.height * fitScale)
+            imageView.bounds = CGRect(origin: .zero, size: fitSize)
+            if zoomScale <= 1.001 {
+                imageView.center = CGPoint(x: container.bounds.midX,
+                                           y: container.bounds.midY)
+                imageView.transform = .identity
+            } else {
+                clampCenter(animated: false)
+            }
+        }
+
+        // MARK: Zoom geometry
+
+        private var maxZoom: CGFloat { max(2, 12 / max(fitScale, 0.001)) }
+        private var isZoomed: Bool { zoomScale > 1.05 }
+
+        /// Zoom to `newZoom`, keeping the image point under the
+        /// centroid fixed: that point sits at center + v * zoom,
+        /// so center moves to centroid - v * newZoom with
+        /// v = (centroid - center) / zoom.
+        private func setZoom(_ newZoom: CGFloat, anchoredAt centroid: CGPoint) {
+            guard let imageView else { return }
+            let clamped = min(max(newZoom, 1), maxZoom)
+            guard clamped != zoomScale else { return }
+            let center = imageView.center
+            let v = CGPoint(x: (centroid.x - center.x) / zoomScale,
+                            y: (centroid.y - center.y) / zoomScale)
+            zoomScale = clamped
+            imageView.transform = CGAffineTransform(scaleX: clamped, y: clamped)
+            imageView.center = CGPoint(x: centroid.x - v.x * clamped,
+                                       y: centroid.y - v.y * clamped)
+            clampCenter(animated: false)
+        }
+
+        private func clampCenter(animated: Bool) {
+            guard let container, let imageView else { return }
+            let scaled = CGSize(width: fitSize.width * zoomScale,
+                                height: fitSize.height * zoomScale)
+            let mid = CGPoint(x: container.bounds.midX, y: container.bounds.midY)
+            let maxDX = max(0, (scaled.width - container.bounds.width) / 2) + 24
+            let maxDY = max(0, (scaled.height - container.bounds.height) / 2) + 24
+            var center = imageView.center
+            center.x = min(max(center.x, mid.x - maxDX), mid.x + maxDX)
+            center.y = min(max(center.y, mid.y - maxDY), mid.y + maxDY)
+            if animated {
+                UIView.animate(withDuration: 0.3, delay: 0,
+                               usingSpringWithDamping: 0.85,
+                               initialSpringVelocity: 0) {
+                    imageView.center = center
+                }
+            } else {
+                imageView.center = center
+            }
+        }
+
+        private func resetZoom(animated: Bool) {
+            guard let container, let imageView else { return }
+            zoomScale = 1
+            let mid = CGPoint(x: container.bounds.midX, y: container.bounds.midY)
+            if animated {
+                UIView.animate(withDuration: 0.35, delay: 0,
+                               usingSpringWithDamping: 0.8,
+                               initialSpringVelocity: 0) {
+                    imageView.transform = .identity
+                    imageView.center = mid
+                }
+            } else {
+                imageView.transform = .identity
+                imageView.center = mid
+            }
+        }
+
+        // MARK: Pager lock
+
+        private func lockPager() {
+            if pagerScrollView == nil {
+                pagerScrollView = findPagerScrollView()
+            }
+            pagerScrollView?.isScrollEnabled = false
+        }
+
+        private func unlockPager() {
+            pagerScrollView?.isScrollEnabled = true
+        }
+
+        /// The first scroll view above the stage is the TabView's
+        /// pager (the details scroll is a sibling subtree, never
+        /// an ancestor) - the original's findTabViewScrollView.
+        private func findPagerScrollView() -> UIScrollView? {
+            var current = container?.superview
+            while let view = current {
+                if let scroll = view as? UIScrollView { return scroll }
+                current = view.superview
+            }
+            return nil
+        }
+
+        // MARK: Gestures
+
+        @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
+            guard let view = gesture.view else { return }
+            let translation = gesture.translation(in: view)
+            let velocity = gesture.velocity(in: view)
+
+            switch gesture.state {
+            case .began:
+                panStartCenter = imageView?.center ?? .zero
+                direction = .undetermined
+                didHaptic = false
+            case .changed:
+                if isZoomed {
+                    // Pan the image, not the page.
+                    imageView?.center = CGPoint(x: panStartCenter.x + translation.x,
+                                                y: panStartCenter.y + translation.y)
+                    return
+                }
+                if direction == .undetermined {
+                    let absX = abs(translation.x)
+                    let absY = abs(translation.y)
+                    if absX > 10 || absY > 10 {
+                        if absY / (absX + absY) > 0.6 {
+                            direction = .vertical
+                            lockPager()
+                            if translation.y > 10 && !didHaptic {
+                                let generator = UIImpactFeedbackGenerator(style: .light)
+                                generator.impactOccurred(intensity: 0.5)
+                                didHaptic = true
+                            }
+                        } else {
+                            direction = .horizontal
+                        }
+                    }
+                }
+                if direction == .vertical {
+                    parent.dragTranslation = CGSize(width: translation.x,
+                                                    height: translation.y)
+                }
+            case .ended, .cancelled, .failed:
+                if isZoomed {
+                    clampCenter(animated: true)
+                } else if direction == .vertical {
+                    parent.onDragEnded(CGSize(width: translation.x,
+                                              height: translation.y),
+                                       CGSize(width: velocity.x,
+                                              height: velocity.y))
+                }
+                unlockPager()
+                direction = .undetermined
+            default:
+                break
+            }
+        }
+
+        @objc func handlePinch(_ gesture: UIPinchGestureRecognizer) {
+            guard let view = gesture.view else { return }
+            switch gesture.state {
+            case .began:
+                pinchStartScale = zoomScale
+                // A pinch supersedes any mode drag in flight.
+                if direction == .vertical {
+                    parent.dragTranslation = .zero
+                    direction = .undetermined
+                    unlockPager()
+                }
+                lockPager()
+            case .changed:
+                setZoom(pinchStartScale * gesture.scale,
+                        anchoredAt: gesture.location(in: view))
+            case .ended, .cancelled, .failed:
+                if zoomScale <= 1.02 {
+                    resetZoom(animated: true)
+                } else {
+                    clampCenter(animated: true)
+                }
+                unlockPager()
+            default:
+                break
+            }
+        }
+
+        @objc func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
+            guard let view = gesture.view else { return }
+            let point = gesture.location(in: view)
+            if isZoomed {
+                resetZoom(animated: true)
+            } else {
+                UIView.animate(withDuration: 0.35, delay: 0,
+                               usingSpringWithDamping: 0.8,
+                               initialSpringVelocity: 0) { [weak self] in
+                    self?.setZoom(2.5, anchoredAt: point)
+                }
+            }
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer is UIPinchGestureRecognizer { return true }
+            if let pan = gestureRecognizer as? UIPanGestureRecognizer, !isZoomed {
+                // Strongly horizontal belongs to the pager (the
+                // original's rule).
+                let velocity = pan.velocity(in: pan.view)
+                let absX = abs(velocity.x)
+                let absY = abs(velocity.y)
+                if absX > absY * 1.5 && absY < 200 { return false }
+            }
+            return true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer is UIPinchGestureRecognizer
+                || other is UIPinchGestureRecognizer {
+                return true
+            }
+            if direction == .vertical { return false }
+            return true
+        }
+    }
+}
+
+/// A plain container that reports its layout passes - rotation
+/// and mode changes resize the stage without SwiftUI re-invoking
+/// updateUIView for a pure frame change (the same trap
+/// ZoomableImageView's bounds observation works around).
+final class StageContainerView: UIView {
+    var onLayout: (() -> Void)?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        onLayout?()
+    }
+}
