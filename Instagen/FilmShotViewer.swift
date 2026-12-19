@@ -172,6 +172,9 @@
 
 import SwiftUI
 import UIKit
+import Metal
+import MetalKit
+import CoreMotion
 
 struct FilmShotViewer: View {
     /// The roll's shots in grid order, snapshotted as the viewer
@@ -1482,6 +1485,15 @@ struct FilmStageView: UIViewRepresentable {
         coordinator.imageView = imageView
         view.onLayout = { [weak coordinator] in coordinator?.layout() }
 
+        // The matte-print sheen rides INSIDE the image view,
+        // so every transform the stage applies - fit, pan,
+        // zoom, the pinch-to-close shrink - carries it, and
+        // the image view's own mask clips it to the print.
+        let sheenView = PaperSheenView()
+        sheenView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        imageView.addSubview(sheenView)
+        coordinator.sheenView = sheenView
+
         let pan = UIPanGestureRecognizer(target: coordinator,
                                          action: #selector(Coordinator.handlePan(_:)))
         pan.delegate = coordinator
@@ -1508,6 +1520,7 @@ struct FilmStageView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: StageContainerView, coordinator: Coordinator) {
+        coordinator.sheenView?.stopMotion()
         coordinator.releasePagerLock()
     }
 
@@ -1516,12 +1529,17 @@ struct FilmStageView: UIViewRepresentable {
         context.coordinator.setCornerRadius(cornerRadius)
         context.coordinator.setInteractionEnabled(interactionEnabled)
         context.coordinator.load(url: url)
+        context.coordinator.updateSheen()
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var parent: FilmStageView
         weak var container: StageContainerView?
         weak var imageView: UIImageView?
+        weak var sheenView: PaperSheenView?
+        /// The image last handed to the sheen, which keeps a
+        /// small copy of its own for colour sampling.
+        private var sheenFedImage: UIImage?
         weak var panGesture: UIPanGestureRecognizer?
         weak var pinchGesture: UIPinchGestureRecognizer?
         weak var doubleTapGesture: UITapGestureRecognizer?
@@ -1645,6 +1663,28 @@ struct FilmStageView: UIViewRepresentable {
             pinchGesture?.isEnabled = enabled
             doubleTapGesture?.isEnabled = enabled
             applyPagerLock()
+            updateSheen()
+        }
+
+        /// The paper sheen follows the camera: full strength
+        /// at fit - a print in the hand - fading out across
+        /// the grain cloud's own fade-in band, because the
+        /// dive trades the paper's surface for the emulsion
+        /// itself. Off entirely in DETAILS, where the stage
+        /// is a header, and on pages the pager has not
+        /// selected. The gyro only runs while the sheen can
+        /// actually be seen.
+        func updateSheen() {
+            guard let sheenView else { return }
+            let t = min(max((Double(zoomScale) - 1.12) / 0.43, 0), 1)
+            let fade = 1 - t * t * (3 - 2 * t)
+            let visible = interactionEnabled && parent.isSelectedPage && fade > 0.01
+            sheenView.setIntensity(visible ? fade : 0)
+            if visible {
+                sheenView.startMotion()
+            } else {
+                sheenView.stopMotion()
+            }
         }
 
         func layout() {
@@ -1663,6 +1703,10 @@ struct FilmStageView: UIViewRepresentable {
             } else {
                 clampCenter(animated: false)
             }
+            if sheenFedImage !== image {
+                sheenFedImage = image
+                sheenView?.setImage(image)
+            }
             reportZoom()
         }
 
@@ -1673,6 +1717,7 @@ struct FilmStageView: UIViewRepresentable {
         /// grain cloud's camera is made of, so driving the
         /// cloud from them is a 1:1 lock, not a conversion.
         private func reportZoom() {
+            updateSheen()
             guard let container, let imageView,
                   fitSize.width > 0, fitSize.height > 0,
                   parent.onZoomChange != nil else { return }
@@ -2030,5 +2075,264 @@ final class StageContainerView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         onLayout?()
+    }
+}
+
+// MARK: - Paper sheen
+
+/// Uniforms for the paper-sheen shader; must match the Metal
+/// struct in sheenShaderSource field for field.
+private struct SheenUniforms {
+    /// Light direction in uv space (y down), ~unit length.
+    var light: SIMD2<Float> = SIMD2(-0.53, -0.85)
+    /// Global strength 0..1: the stage's fade (fit -> dive).
+    var intensity: Float = 0
+    /// View size in points - the paper-cell maths works in
+    /// points, so the grain scale is physical.
+    var viewSize: SIMD2<Float> = .zero
+    /// Paper grain cell size in points.
+    var cellSize: Float = 2.4
+}
+
+private let sheenShaderSource = """
+#include <metal_stdlib>
+using namespace metal;
+
+struct SheenUniforms {
+    float2 light;
+    float intensity;
+    float2 viewSize;
+    float cellSize;
+};
+
+struct SheenOut {
+    float4 pos [[position]];
+    float2 uv;
+};
+
+vertex SheenOut sheenVertex(uint vid [[vertex_id]]) {
+    float2 corners[4] = { float2(-1.0, -1.0), float2(1.0, -1.0),
+                          float2(-1.0,  1.0), float2(1.0,  1.0) };
+    float2 uvs[4]     = { float2(0.0, 1.0), float2(1.0, 1.0),
+                          float2(0.0, 0.0), float2(1.0, 0.0) };
+    SheenOut out;
+    out.pos = float4(corners[vid], 0.0, 1.0);
+    out.uv = uvs[vid];
+    return out;
+}
+
+static float sheenHash(float2 cell, float salt) {
+    return fract(sin(dot(cell, float2(127.1, 311.7)) + salt * 74.7) * 43758.5453);
+}
+
+fragment float4 sheenFragment(SheenOut in [[stage_in]],
+                              texture2d<float> photo [[texture(0)]],
+                              constant SheenUniforms &u [[buffer(0)]]) {
+    constexpr sampler s(mag_filter::linear, min_filter::linear);
+    float3 base = photo.sample(s, in.uv).rgb;
+
+    // One potential glint per paper-grain cell. Each grain
+    // has a fixed random facet orientation and a heavily
+    // skewed strength (pow 5: most grains never fire, a few
+    // fire bright). A grain catches the light only when the
+    // gyro-driven light direction sweeps across its facet,
+    // so tilting the phone makes individual grains twinkle
+    // on and off - a matte print under a lamp. The glint's
+    // colour is the photo's own colour beneath it, lifted.
+    float2 p = in.uv * u.viewSize;
+    float2 cellCoord = p / u.cellSize;
+    float2 cell = floor(cellCoord);
+    float2 f = fract(cellCoord);
+    float rFacet = sheenHash(cell, 1.0);
+    float rStrength = sheenHash(cell, 2.0);
+    float2 centre = float2(sheenHash(cell, 3.0), sheenHash(cell, 4.0)) * 0.7 + 0.15;
+    float d = length((f - centre) * u.cellSize);
+    float dotShape = smoothstep(1.15, 0.25, d);
+    float ang = rFacet * 6.2831853;
+    float2 facet = float2(cos(ang), sin(ang));
+    float align = max(dot(facet, u.light), 0.0);
+    float glint = pow(align, 18.0) * pow(rStrength, 5.0) * dotShape;
+
+    // The broad matte wash: a whisper of light leaning in
+    // from wherever the light is coming from.
+    float wash = pow(0.5 + 0.5 * dot(in.uv - 0.5, u.light), 3.0) * 0.045;
+
+    float ga = clamp(glint * 1.7, 0.0, 1.0) * u.intensity;
+    float wa = wash * u.intensity;
+    float3 glintColor = base * 1.7 + float3(0.28);
+    // Premultiplied output (blend: one / one-minus-source-alpha).
+    float3 premul = glintColor * ga + float3(1.0) * wa;
+    return float4(premul, clamp(ga + wa, 0.0, 1.0));
+}
+"""
+
+/// The surface of a matte print, laid over the stage's
+/// print (Jared's ask, 2026-12-19): holding a printed photo,
+/// individual paper grains catch the light as you tilt it.
+/// This view is that surface - a sparse field of glints in
+/// the photo's own colours, lit by a light that follows the
+/// gyroscope, over a faint directional wash.
+///
+/// It lives inside the stage's image view, so it inherits
+/// every transform for free, and it is deliberately cheap:
+/// one small quad, a static texture sampled for colour, a
+/// paused view that only redraws when the light or the
+/// stage's fade actually changes, and a gyro that only runs
+/// while the sheen is visible. The gallery never gets one -
+/// viewer only, per the ask.
+final class PaperSheenView: MTKView {
+    private var pipeline: MTLRenderPipelineState?
+    private var queue: MTLCommandQueue?
+    private var photoTexture: MTLTexture?
+    private var uniforms = SheenUniforms()
+    private let motionManager = CMMotionManager()
+    private var motionReference: CMAttitude?
+    /// The light with no tilt yet: from the upper left, a
+    /// print held under a lamp.
+    private let baseLight = SIMD2<Float>(-0.53, -0.85)
+    private var smoothedLight = SIMD2<Float>(-0.53, -0.85)
+
+    init() {
+        let device = MTLCreateSystemDefaultDevice()
+        super.init(frame: .zero, device: device)
+        isOpaque = false
+        backgroundColor = .clear
+        layer.isOpaque = false
+        isUserInteractionEnabled = false
+        framebufferOnly = true
+        isPaused = true
+        enableSetNeedsDisplay = true
+        colorPixelFormat = .bgra8Unorm
+        clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        if let device {
+            queue = device.makeCommandQueue()
+            pipeline = Self.makePipeline(device: device)
+        }
+        isHidden = true
+    }
+
+    required init(coder: NSCoder) {
+        fatalError("PaperSheenView is built in code")
+    }
+
+    private static func makePipeline(device: MTLDevice) -> MTLRenderPipelineState? {
+        guard let library = try? device.makeLibrary(source: sheenShaderSource, options: nil),
+              let vertex = library.makeFunction(name: "sheenVertex"),
+              let fragment = library.makeFunction(name: "sheenFragment")
+        else { return nil }
+        let descriptor = MTLRenderPipelineDescriptor()
+        descriptor.vertexFunction = vertex
+        descriptor.fragmentFunction = fragment
+        descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+        let attachment = descriptor.colorAttachments[0]!
+        attachment.isBlendingEnabled = true
+        attachment.rgbBlendOperation = .add
+        attachment.alphaBlendOperation = .add
+        attachment.sourceRGBBlendFactor = .one
+        attachment.sourceAlphaBlendFactor = .one
+        attachment.destinationRGBBlendFactor = .oneMinusSourceAlpha
+        attachment.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        return try? device.makeRenderPipelineState(descriptor: descriptor)
+    }
+
+    /// Hand the sheen the print to sample colour from. It
+    /// keeps a modest copy - glints only need the local
+    /// colour, and the full print texture stays the stage's.
+    func setImage(_ image: UIImage) {
+        guard let device else { return }
+        let maxEdge: CGFloat = 1200
+        let longest = max(image.size.width, image.size.height)
+        let scale = min(1, maxEdge / max(longest, 1))
+        let target = CGSize(width: image.size.width * scale,
+                            height: image.size.height * scale)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let small = UIGraphicsImageRenderer(size: target, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
+        guard let cgImage = small.cgImage else { return }
+        let loader = MTKTextureLoader(device: device)
+        photoTexture = try? loader.newTexture(cgImage: cgImage,
+                                              options: [.SRGB: false as NSNumber])
+        setNeedsDisplay()
+    }
+
+    /// The stage's fade, 0..1. Changes below the visible
+    /// threshold do not cost a redraw.
+    func setIntensity(_ value: Double) {
+        let clamped = Float(min(max(value, 0), 1))
+        if abs(clamped - uniforms.intensity) > 0.004 {
+            uniforms.intensity = clamped
+            setNeedsDisplay()
+        }
+        isHidden = clamped <= 0.004 || pipeline == nil
+    }
+
+    func startMotion() {
+        guard pipeline != nil, motionManager.isDeviceMotionAvailable,
+              !motionManager.isDeviceMotionActive else { return }
+        motionReference = nil
+        motionManager.deviceMotionUpdateInterval = 1.0 / 30.0
+        motionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
+            guard let self, let motion else { return }
+            guard let reference = self.motionReference else {
+                self.motionReference = motion.attitude
+                return
+            }
+            // Tilt relative to the pose the viewer opened in.
+            // Roll swings the light sideways; pitch (top of
+            // the phone tipping away) lifts it - the signs
+            // are the first thing to flip if a device test
+            // says the light moves the wrong way.
+            let dRoll = Float(motion.attitude.roll - reference.roll)
+            let dPitch = Float(motion.attitude.pitch - reference.pitch)
+            var target = self.baseLight + SIMD2(dRoll, -dPitch) * 1.6
+            let length = sqrt(target.x * target.x + target.y * target.y)
+            if length > 0.001 { target /= length }
+            self.smoothedLight += (target - self.smoothedLight) * 0.25
+            let dx = self.smoothedLight.x - self.uniforms.light.x
+            let dy = self.smoothedLight.y - self.uniforms.light.y
+            if dx * dx + dy * dy > 0.000004 {
+                self.uniforms.light = self.smoothedLight
+                self.setNeedsDisplay()
+            }
+        }
+    }
+
+    func stopMotion() {
+        if motionManager.isDeviceMotionActive {
+            motionManager.stopDeviceMotionUpdates()
+        }
+        motionReference = nil
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { stopMotion() }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        setNeedsDisplay()
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let pipeline, let queue, let photoTexture,
+              let drawable = currentDrawable,
+              let pass = currentRenderPassDescriptor,
+              let buffer = queue.makeCommandBuffer(),
+              let encoder = buffer.makeRenderCommandEncoder(descriptor: pass)
+        else { return }
+        uniforms.viewSize = SIMD2(Float(bounds.width), Float(bounds.height))
+        var current = uniforms
+        encoder.setRenderPipelineState(pipeline)
+        encoder.setFragmentTexture(photoTexture, index: 0)
+        encoder.setFragmentBytes(&current,
+                                 length: MemoryLayout<SheenUniforms>.stride,
+                                 index: 0)
+        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        encoder.endEncoding()
+        buffer.present(drawable)
+        buffer.commit()
     }
 }
