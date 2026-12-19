@@ -2158,7 +2158,7 @@ fragment float4 sheenFragment(SheenOut in [[stage_in]],
     float align = max(dot(facet, u.light), 0.0);
     float lobeWidth = 0.085 * (0.7 + 0.6 * rWidth);
     float lobe = exp(-pow((1.0 - align) / lobeWidth, 2.0));
-    float eligible = step(0.93, rGate);
+    float eligible = step(0.97, rGate);
     float glint = lobe * pow(rStrength, 3.0) * eligible * dotShape;
 
     // The broad matte wash: a whisper of light leaning in
