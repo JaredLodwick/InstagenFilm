@@ -205,6 +205,13 @@ struct FilmShotViewer: View {
 
     @EnvironmentObject private var store: FilmRollStore
 
+    /// Paper sheen preference, owned here so the More menu
+    /// can change it while a photo is open: the value flows
+    /// down into every page's stage and applies live.
+    /// Persisted, so the choice survives between sessions.
+    @AppStorage("settings.paperSheen") private var paperSheen: Bool = true
+    @AppStorage("settings.paperSheenAmount") private var paperSheenAmount: Double = 3.0
+
     @State private var orderedIDs: [UUID]
     @State private var selectedID: UUID
     /// Share zips reported up by each page as it builds them,
@@ -243,6 +250,8 @@ struct FilmShotViewer: View {
                         heroProgress: heroProgress,
                         heroImage: id == initialShotID ? heroImage : nil,
                         onExitRequested: onExitRequested,
+                        paperSheen: paperSheen,
+                        paperSheenAmount: paperSheenAmount,
                         onDeleted: { handleDeleted(id) },
                         onShareReady: { url in
                             if let url { shareURLs[id] = url }
@@ -285,6 +294,22 @@ struct FilmShotViewer: View {
                                 Label("Share", systemImage: "square.and.arrow.up")
                             }
                         }
+                        Divider()
+                        Toggle(isOn: $paperSheen) {
+                            Label("Paper sheen", systemImage: "sparkles")
+                        }
+                        Menu {
+                            Picker("Glint amount", selection: $paperSheenAmount) {
+                                ForEach([1.0, 2.0, 3.0, 5.0, 8.0, 10.0], id: \.self) { pct in
+                                    Text("\(Int(pct))%").tag(pct)
+                                }
+                            }
+                        } label: {
+                            Label("Glint amount: \(Int(paperSheenAmount.rounded()))%",
+                                  systemImage: "dial.medium")
+                        }
+                        .disabled(!paperSheen)
+                        Divider()
                         Button(role: .destructive) {
                             showDeleteConfirm = true
                         } label: {
@@ -370,6 +395,13 @@ private struct FilmShotPage: View {
     /// Ask the roll to close the viewer; the value is the
     /// drag height at release (0 for non-drag exits).
     let onExitRequested: (CGFloat) -> Void
+    /// Paper sheen preference, handed down by the shell
+    /// (its More menu owns the controls, so a change applies
+    /// live to the open photo): whether the stage's
+    /// matte-print glint layer shows, and how many paper
+    /// grains may glint (percent of cells).
+    let paperSheen: Bool
+    let paperSheenAmount: Double
     /// This shot was deleted from inside the page.
     let onDeleted: () -> Void
     /// The page's share zip is ready (for the toolbar menu).
@@ -377,12 +409,6 @@ private struct FilmShotPage: View {
 
     @EnvironmentObject private var store: FilmRollStore
     @EnvironmentObject private var lab: DevelopmentQueue
-
-    /// Paper sheen preference (set in the camera screen's
-    /// Settings sheet): whether the stage's matte-print glint
-    /// layer shows, and how many grains may glint.
-    @AppStorage("settings.paperSheen") private var paperSheen: Bool = true
-    @AppStorage("settings.paperSheenAmount") private var paperSheenAmount: Double = 3.0
 
     /// The page's two states (see the type comment). The mode
     /// is the discrete truth (orientation, gesture ownership);
