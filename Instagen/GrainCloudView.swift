@@ -400,27 +400,39 @@ final class GrainCloudCoordinator: NSObject, UIGestureRecognizerDelegate {
     // (the approved Dec 15 behaviour) below the first, full tilt by
     // the second - the regime where individual grains and the three
     // strata separate on screen.
-    static let tiltStartMagnification = 60.0
-    static let tiltFullMagnification = 400.0
-    /// Full-engagement pitch, top edge away. 11 degrees is enough
-    /// for the boosted slab (~45 depth units at full boost) to
-    /// parallax visibly across a pan, and small enough that the
-    /// z painter sort and the clip-space billboards stay honest.
-    static let maxTiltPitch = 11.0 * Double.pi / 180
+    // Amplified 2026-12-18 (Jared's device test): the original
+    // band (x60-x400, 11 degrees, gyro capped at +-4 degrees)
+    // was imperceptible in real use - at x82, where he actually
+    // dives, engagement was ~7%: under a degree of pitch and a
+    // third of a degree of gyro. The regime now starts as the
+    // grains take over (x20), is full by x150, pitches to 20
+    // degrees with a 5-degree base yaw, and the gyro sweeps
+    // +-16 degrees - and the slab itself is far deeper (see
+    // depthScale in pushUniforms), so the parallax is the
+    // projection's own, not a nudge.
+    static let tiltStartMagnification = 20.0
+    static let tiltFullMagnification = 150.0
+    /// Full-engagement pitch, top edge away, plus a base yaw so
+    /// the strata separate diagonally, not just vertically.
+    static let maxTiltPitch = 20.0 * Double.pi / 180
+    static let maxBaseYaw = 5.0 * Double.pi / 180
     /// Micro-sway while tilted, so depth reads even when the user
-    /// holds still: +-1 degree, 12 s period, scaled by engagement.
-    static let swayAmplitude = 1.0 * Double.pi / 180
+    /// holds still: +-2 degrees of pitch, +-1.5 of yaw at a
+    /// slightly different rate, 12 s period, scaled by engagement.
+    static let swayAmplitude = 2.0 * Double.pi / 180
+    static let swayYawAmplitude = 1.5 * Double.pi / 180
     static let swayPeriod = 12.0
     /// Layer-separation exaggeration at full engagement: strata
-    /// spread to x2.5 (within-stratum jitter grows less, in the
-    /// shader), so layers read as layers at an 11-degree pitch.
-    static let maxDepthBoost = 2.5
+    /// spread to x3.5 (within-stratum jitter grows less, in the
+    /// shader), so layers read as layers.
+    static let maxDepthBoost = 3.5
     // Gyro parallax: device attitude relative to the pose captured
-    // when the tilt regime engaged, clamped to +-0.35 rad (~20
-    // degrees of device tilt) and gained down to at most +-4
-    // degrees of extra view rotation.
-    static let gyroMaxOffset = 4.0 * Double.pi / 180
-    static let gyroDeviceClamp = 0.35
+    // when the tilt regime engaged, clamped to +-0.5 rad (~29
+    // degrees of device tilt) and gained to +-16 degrees of extra
+    // view rotation - enough that tilting the phone visibly
+    // swings the strata against each other.
+    static let gyroMaxOffset = 16.0 * Double.pi / 180
+    static let gyroDeviceClamp = 0.5
     /// Instance budget the representation fraction aims at. Below
     /// the renderer's 250k hard cap on purpose: the plan's grain
     /// estimate is a 12x12 sample, and if enumeration ever hits the
@@ -505,7 +517,9 @@ final class GrainCloudCoordinator: NSObject, UIGestureRecognizerDelegate {
     private var lastTickTime: CFTimeInterval = 0
     private var easedEngagement: Double = 0
     private var swayPhase: Double = 0
+    private var swayPhaseYaw: Double = 0
     private var currentPitch: Double = 0
+    private var currentYaw: Double = 0
 
     // Gyro parallax state (tilt regime only). The handler stores
     // the latest gained/clamped offsets; the tick low-passes them,
@@ -793,11 +807,17 @@ final class GrainCloudCoordinator: NSObject, UIGestureRecognizerDelegate {
         uniforms.viewSize = SIMD2(Float(bounds.width), Float(bounds.height))
         uniforms.imageSize = SIMD2(Float(model.sampler.imageWidth), Float(model.sampler.imageHeight))
         uniforms.scale = Float(s)
-        // Depth is compressed as magnification grows: the slab is
-        // 18 units thick, which at fit zoom is a film's true thinness
-        // and at x3000 would otherwise be kilometres behind the near
-        // plane. This keeps the layer parallax readable at any depth.
-        uniforms.depthScale = Float(s * 24 / (24 + magnification))
+        // The slab's screen depth: 30 points at fit, growing with
+        // the square root of magnification (x150: ~370 pt, x3000:
+        // ~1650 pt). The old formula divided the depth away as
+        // magnification grew (24/(24+mag)), which cancelled
+        // exactly the growth real parallax has - a fixed world
+        // thickness swung by a fixed angle moves MORE on screen
+        // the deeper you look. sqrt keeps the deepest dives
+        // coherent (the back strata swing wide but stay in the
+        // scene) while the effect still grows with depth, which
+        // is the behaviour Jared asked for on 2026-12-18.
+        uniforms.depthScale = Float(30.0 * sqrt(magnification) / 18.0)
         uniforms.camDist = 1200
         // Conditional depth tilt, all view-only: the eased pitch
         // (base tilt + sway) plus the smoothed gyro offsets, the
@@ -805,7 +825,7 @@ final class GrainCloudCoordinator: NSObject, UIGestureRecognizerDelegate {
         // flat regime these are exactly the identity values
         // (0, 0, 1, 0) and the projection is the Dec 15 one.
         uniforms.tiltX = Float(currentPitch + gyroPitch)
-        uniforms.tiltY = Float(gyroYaw)
+        uniforms.tiltY = Float(currentYaw + gyroYaw)
         uniforms.zBoost = Float(1 + (Self.maxDepthBoost - 1) * easedEngagement)
         uniforms.depthCue = Float(easedEngagement)
         // Deep-zoom coverage model from the current plan (defaults
@@ -857,7 +877,7 @@ final class GrainCloudCoordinator: NSObject, UIGestureRecognizerDelegate {
             || abs(gyroPitch) > 0.0005 || abs(gyroYaw) > 0.0005
         if wantLink, displayLink == nil {
             let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
-            link.preferredFramesPerSecond = 30
+            link.preferredFramesPerSecond = 60
             link.add(to: .main, forMode: .common)
             displayLink = link
             lastTickTime = 0
@@ -932,11 +952,16 @@ final class GrainCloudCoordinator: NSObject, UIGestureRecognizerDelegate {
         let reduceMotion = UIAccessibility.isReduceMotionEnabled
         if easedEngagement > 0, !reduceMotion {
             swayPhase += dt
+            swayPhaseYaw += dt * 0.83
         }
         let sway = reduceMotion ? 0
             : sin(swayPhase * 2 * Double.pi / Self.swayPeriod)
                 * Self.swayAmplitude * easedEngagement
         currentPitch = easedEngagement * Self.maxTiltPitch + sway
+        let swayYaw = reduceMotion ? 0
+            : sin(swayPhaseYaw * 2 * Double.pi / Self.swayPeriod + 1.7)
+                * Self.swayYawAmplitude * easedEngagement
+        currentYaw = easedEngagement * Self.maxBaseYaw + swayYaw
 
         // Gyro offsets, low-passed at ~150 ms so the slab feels
         // weighted rather than jittery; they decay to zero once
@@ -975,7 +1000,13 @@ final class GrainCloudCoordinator: NSObject, UIGestureRecognizerDelegate {
         let height = Double(view.bounds.height) / s
         let rect = CGRect(x: focusX - width / 2, y: focusY - height / 2,
                           width: width, height: height)
-        return rect.insetBy(dx: -rect.width * 0.55, dy: -rect.height * 0.55)
+        // The margin also covers the tilted slab: at full
+        // engagement the back plane's footprint shifts by a good
+        // fraction of the view, so the region grows with the
+        // engagement target (a function of magnification only -
+        // stable during a dwell, so it cannot churn regens).
+        let margin = 0.55 + 0.75 * tiltEngagementTarget
+        return rect.insetBy(dx: -rect.width * margin, dy: -rect.height * margin)
     }
 
     private func scheduleRegen() {
@@ -1550,7 +1581,15 @@ static float4 projectPoint(float3 imagePoint, constant GrainUniforms &u) {
     float3 view = float3((imagePoint.x - u.focus.x) * u.scale,
                          -(imagePoint.y - u.focus.y) * u.scale,
                          -boostedZ * u.depthScale);
-    float pivotZ = -(6.0 * u.zBoost + 3.0 * jitterScale) * u.depthScale;
+    // The rotation pivot is the print surface itself (z = 0):
+    // the camera is anchored to the surface it is looking at,
+    // so the focus never drifts when the slab tilts - the
+    // strata swing around the surface point under the camera.
+    // (The first build pivoted at the slab's centre depth,
+    // which was fine at 11 degrees over a thin slab; with the
+    // amplified slab it would have walked the framed content
+    // hundreds of points as the tilt engaged.)
+    float pivotZ = 0.0;
     view.z -= pivotZ;
     float cp = cos(u.tiltX), sp = sin(u.tiltX);
     view = float3(view.x,
@@ -1686,7 +1725,15 @@ vertex GrainVertexOut grainVertex(uint vid [[vertex_id]],
     // at 1.75x in GrainField.) The 8192 clamp is only a sanity bound
     // for pathological inputs - at x3000 a single dye cloud
     // legitimately spans the whole screen.
-    float radiusPoints = min(g.posSize.w * u.scale * 0.5, 8192.0);
+    float radiusPoints = min(g.posSize.w * u.scale * 0.5, 8192.0)
+        * (u.camDist / max(out.position.w, 1.0));
+    // (The camDist/w factor is true perspective size: a grain
+    // deeper in the slab is farther from the camera and draws
+    // smaller - at the front plane w == camDist and the factor
+    // is exactly 1, so front grains are unchanged. Billboards
+    // were front-plane-sized in v1, when the slab was too thin
+    // for the difference to read; at the amplified depth it is
+    // half the depth cue.)
     // Frustum culling: a sprite whose disc cannot reach the
     // viewport is collapsed before it can cost fragments. The
     // instance buffer holds the visible region plus a 55% margin,
