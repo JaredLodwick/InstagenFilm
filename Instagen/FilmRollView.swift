@@ -119,6 +119,7 @@ struct FilmRollView: View {
                     hasHero: heroShotID != nil,
                     heroFlying: heroFlying,
                     heroProgress: heroProgress,
+                    heroImage: heroImage,
                     onExitRequested: handleExitRequested,
                     onSelectionChange: { viewerShotID = $0 })
                 .transition(.identity)
@@ -142,9 +143,17 @@ struct FilmRollView: View {
     /// with its stage hidden, and fly the print up into place.
     private func openShot(_ shot: FilmShot) {
         let frame = cellFrames[shot.id]
-        let image = frame != nil ? FilmFileImage.downsampledImage(
-            at: store.url(for: shot.developedFilename ?? shot.previewFilename),
-            maxPixelSize: 800) : nil
+        // The hero flies with the image the cell is already
+        // showing: the grid decoded it into the shared cache,
+        // so opening is a lookup, never a decode sitting on
+        // the tap. The 800 px decode (the old behaviour) only
+        // remains for a cell that never rendered.
+        let url = store.url(for: shot.developedFilename ?? shot.previewFilename)
+        let image = frame != nil
+            ? (FilmFileImage.cachedImage(at: url, maxPixelSize: 800)
+               ?? FilmFileImage.cachedImage(at: url, maxPixelSize: 600)
+               ?? FilmFileImage.downsampledImage(at: url, maxPixelSize: 800))
+            : nil
         AppLogger.shared.log(.info, "Viewer",
             "open shot \(shot.id.uuidString.prefix(8)): cellFrame=\(frame != nil) image=\(image != nil)")
         if let frame, let image {
@@ -353,6 +362,15 @@ struct ElapsedLabel: View {
 /// developed prints are full-resolution; the grid must not decode
 /// them whole). Internal rather than private: the camera footer's
 /// roll button loads its thumbnail through the same path.
+///
+/// Every decode lands in one shared cache, keyed by file and
+/// requested size: the grid, the roll button, the viewer's hero
+/// and its stage all ask for the same files, and reopening a
+/// shot should be a lookup, not another decode. (Round 4: the
+/// viewer used to re-decode everything on every open - the tap
+/// froze, the hero flight's frames were eaten by the share-zip
+/// build, and the stage decoded the full HDR master from
+/// scratch each time.)
 struct FilmFileImage: View {
     let url: URL?
     var maxPixelSize: Int = 1024
@@ -370,16 +388,46 @@ struct FilmFileImage: View {
             }
         }
         .task(id: url) {
-            image = nil
-            guard let url else { return }
+            guard let url else { image = nil; return }
             let size = maxPixelSize
+            if let cached = Self.cachedImage(at: url, maxPixelSize: size) {
+                image = cached
+                return
+            }
+            image = nil
             image = await Task.detached(priority: .utility) {
                 Self.downsampledImage(at: url, maxPixelSize: size)
             }.value
         }
     }
 
+    // MARK: Shared decoded-image cache
+
+    private static let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 256 * 1024 * 1024
+        cache.countLimit = 48
+        return cache
+    }()
+
+    private static func cacheKey(_ url: URL, _ suffix: String) -> NSString {
+        "\(url.path)#\(suffix)" as NSString
+    }
+
+    private static func pixelCost(of image: UIImage) -> Int {
+        Int(image.size.width * image.scale * image.size.height * image.scale * 4)
+    }
+
+    /// The cached downsample for this file and size, if any -
+    /// a lookup only, never a decode.
+    static func cachedImage(at url: URL, maxPixelSize: Int) -> UIImage? {
+        cache.object(forKey: cacheKey(url, "\(maxPixelSize)"))
+    }
+
     static func downsampledImage(at url: URL, maxPixelSize: Int) -> UIImage? {
+        if let cached = cachedImage(at: url, maxPixelSize: maxPixelSize) {
+            return cached
+        }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -389,7 +437,26 @@ struct FilmFileImage: View {
               let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
             return nil
         }
-        return UIImage(cgImage: cgImage)
+        let image = UIImage(cgImage: cgImage)
+        cache.setObject(image, forKey: cacheKey(url, "\(maxPixelSize)"),
+                        cost: pixelCost(of: image))
+        return image
+    }
+
+    /// The cached full-resolution decode for this file, if any.
+    static func cachedFullImage(at url: URL) -> UIImage? {
+        cache.object(forKey: cacheKey(url, "full"))
+    }
+
+    /// Decode a file whole (the stage's HDR master keeps its
+    /// gain map only when decoded whole) and cache the result,
+    /// so a reopen never pays for the same decode twice.
+    static func loadFullImage(at url: URL) -> UIImage? {
+        if let cached = cachedFullImage(at: url) { return cached }
+        guard let image = UIImage(contentsOfFile: url.path) else { return nil }
+        cache.setObject(image, forKey: cacheKey(url, "full"),
+                        cost: pixelCost(of: image))
+        return image
     }
 }
 

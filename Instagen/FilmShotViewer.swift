@@ -69,6 +69,21 @@
 //  is touch-transparent there, so the pull belongs to the
 //  scroll.
 //
+//  Round 4 (same evening, Jared's test): the open was slow,
+//  the flight invisible, and reopening cost exactly what
+//  opening did. Three causes, all sitting on the open path:
+//  the tap decoded the hero image synchronously; the page
+//  built its share zip on the main actor the moment it
+//  appeared, eating the flight's frames; and the stage
+//  decoded the full HDR master from scratch every time,
+//  with nothing cached anywhere. Now decoded images live
+//  in one shared cache (FilmFileImage in the roll), the
+//  hero flies with the cell's own cached pixels and stands
+//  in as the stage's placeholder, the stage loads
+//  progressively (cached downsample first, then the full
+//  master, itself cached), and the zip builds late, off
+//  the main actor, only when the print changed.
+//
 
 import SwiftUI
 import UIKit
@@ -86,6 +101,12 @@ struct FilmShotViewer: View {
     /// stage); the pages fade their black out with it so the
     /// grid shows through the flight.
     let heroProgress: CGFloat
+    /// The image the flight carries, handed to the initial
+    /// page's stage as its placeholder: the stage shows those
+    /// pixels from its first frame, so the flight lands on the
+    /// image it carried instead of on a blank stage waiting
+    /// for a decode.
+    let heroImage: UIImage?
     /// The user wants out. The value is the drag height at
     /// release (0 for button exits) so the roll's flight home
     /// can start where the print was let go.
@@ -105,6 +126,7 @@ struct FilmShotViewer: View {
 
     init(shotIDs: [UUID], initialShotID: UUID,
          hasHero: Bool, heroFlying: Bool, heroProgress: CGFloat,
+         heroImage: UIImage?,
          onExitRequested: @escaping (CGFloat) -> Void,
          onSelectionChange: @escaping (UUID) -> Void) {
         self.shotIDs = shotIDs
@@ -112,6 +134,7 @@ struct FilmShotViewer: View {
         self.hasHero = hasHero
         self.heroFlying = heroFlying
         self.heroProgress = heroProgress
+        self.heroImage = heroImage
         self.onExitRequested = onExitRequested
         self.onSelectionChange = onSelectionChange
         _orderedIDs = State(initialValue: shotIDs)
@@ -130,6 +153,7 @@ struct FilmShotViewer: View {
                         hasHero: id == initialShotID && hasHero,
                         heroFlying: id == initialShotID && heroFlying,
                         heroProgress: heroProgress,
+                        heroImage: id == initialShotID ? heroImage : nil,
                         onExitRequested: onExitRequested,
                         onDeleted: { handleDeleted(id) },
                         onShareReady: { url in
@@ -246,6 +270,9 @@ private struct FilmShotPage: View {
     let heroFlying: Bool
     /// The flight's progress, for the black fade.
     let heroProgress: CGFloat
+    /// The hero's image (initial page only): the stage's
+    /// placeholder while its own file decodes.
+    let heroImage: UIImage?
     /// Ask the roll to close the viewer; the value is the
     /// drag height at release (0 for non-drag exits).
     let onExitRequested: (CGFloat) -> Void
@@ -337,14 +364,27 @@ private struct FilmShotPage: View {
             }
         }
         .task(id: shotID) {
-            // The share zip is page-level work: it builds in
-            // whichever mode the page is in and reports up for
-            // the toolbar menu.
+            // The share zip is page-level work, but it must
+            // never sit on the open. It used to build right
+            // here, synchronously, the moment the page
+            // appeared - several full-size JPEG encodes on the
+            // main actor, eating the hero flight's frames and
+            // delaying everything else in the viewer. Now it
+            // waits for the open to settle, builds at utility
+            // priority off the main actor, and reuses the zip
+            // already on disk when the print has not changed.
             shareZipURL = nil
-            if let shot, case .developed = shot.state {
-                shareZipURL = buildShareZip(for: shot)
-            }
-            onShareReady(shareZipURL)
+            onShareReady(nil)
+            guard let shot, case .developed = shot.state else { return }
+            let store = self.store
+            try? await Task.sleep(for: .milliseconds(700))
+            if Task.isCancelled { return }
+            let url = await Task.detached(priority: .utility) {
+                Self.buildShareZip(for: shot, store: store)
+            }.value
+            if Task.isCancelled { return }
+            shareZipURL = url
+            onShareReady(url)
         }
         .task(id: shotID) {
             if let shot, let aspect = fileAspect(displayURL(for: shot)) {
@@ -425,6 +465,7 @@ private struct FilmShotPage: View {
             ? -min(detailsScrollOffset, headerHeight(in: size)) : 0
         ZStack(alignment: .bottom) {
             FilmStageView(url: displayURL(for: shot),
+                          placeholder: heroImage,
                           dragTranslation: $dragTranslation,
                           cornerRadius: cornerRadius,
                           interactionEnabled: mode == .fixed && !heroFlying,
@@ -829,7 +870,19 @@ private struct FilmShotPage: View {
     /// on the device; Save to Photos and the roll itself are
     /// unaffected. Built when the detail view appears; nil if
     /// anything essential is missing.
-    private func buildShareZip(for shot: FilmShot) -> URL? {
+    private static func buildShareZip(for shot: FilmShot, store: FilmRollStore) -> URL? {
+        // Reuse the package already on disk when the print has
+        // not changed since it was built: reopening a shot is
+        // not a reason to re-encode eight JPEGs.
+        let zipURL = store.url(for: "InstagenFilm-shot-\(shot.id.uuidString.prefix(8)).zip")
+        if let developedAt = shot.developedAt,
+           let attrs = try? FileManager.default.attributesOfItem(atPath: zipURL.path),
+           let builtAt = attrs[.modificationDate] as? Date,
+           builtAt >= developedAt,
+           (attrs[.size] as? NSNumber)?.intValue ?? 0 > 0 {
+            return zipURL
+        }
+
         var entries: [(name: String, url: URL)] = []
 
         /// A roll file downscaled to a slim (long edge <= 1600 px)
@@ -920,7 +973,6 @@ private struct FilmShotPage: View {
         guard (try? text.write(to: textURL, atomically: true, encoding: .utf8)) != nil else { return nil }
         entries.append(("diagnostics.txt", textURL))
         guard !entries.isEmpty else { return nil }
-        let zipURL = store.url(for: "InstagenFilm-shot-\(shot.id.uuidString.prefix(8)).zip")
         return ZipArchive.write(entries: entries, to: zipURL) ? zipURL : nil
     }
 
@@ -1195,6 +1247,10 @@ private struct PagerLock: UIViewRepresentable {
 ///   instead of the page.
 struct FilmStageView: UIViewRepresentable {
     let url: URL?
+    /// Shown from the first frame while the real file decodes
+    /// (the hero's image, on the viewer's initial page), so
+    /// the stage is never blank under a landing flight.
+    var placeholder: UIImage? = nil
     @Binding var dragTranslation: CGSize
     var cornerRadius: CGFloat = 0
     /// False in DETAILS mode: every recognizer stands down so
@@ -1264,6 +1320,9 @@ struct FilmStageView: UIViewRepresentable {
         private var interactionEnabled = true
         private var loadedURL: URL?
         private var image: UIImage?
+        /// Whether `image` is the full decode, or a stand-in
+        /// (placeholder / downsample) still waiting for it.
+        private var showingFullImage = false
 
         // Fit + zoom state. The image view's bounds are the fit
         // size, its center carries the pan offset, and its
@@ -1287,15 +1346,48 @@ struct FilmStageView: UIViewRepresentable {
         // MARK: Loading + layout
 
         func load(url: URL?) {
+            // The placeholder stands in from the first frame:
+            // the flight lands on the pixels it carried, not
+            // on a blank stage.
+            if image == nil, let placeholder = parent.placeholder {
+                image = placeholder
+                imageView?.image = placeholder
+                layout()
+            }
             guard loadedURL != url else { return }
             loadedURL = url
+            showingFullImage = false
             guard let url else { return }
+            // A reopen finds the master already decoded.
+            if let full = FilmFileImage.cachedFullImage(at: url) {
+                showingFullImage = true
+                image = full
+                imageView?.image = full
+                zoomScale = 1
+                layout()
+                return
+            }
             Task.detached(priority: .userInitiated) {
-                let image = UIImage(contentsOfFile: url.path)
+                // Progressive: the shared cache's downsample
+                // first (fast, and the grid keeps it warm),
+                // then the full decode - whole, so an HDR
+                // master keeps its gain map - which the cache
+                // keeps for the next open.
+                let standIn = FilmFileImage.downsampledImage(at: url, maxPixelSize: 1600)
+                await MainActor.run { [weak self] in
+                    guard let self, self.loadedURL == url, !self.showingFullImage,
+                          let standIn else { return }
+                    self.image = standIn
+                    self.imageView?.image = standIn
+                    self.zoomScale = 1
+                    self.layout()
+                }
+                let full = FilmFileImage.loadFullImage(at: url)
                 await MainActor.run { [weak self] in
                     guard let self, self.loadedURL == url else { return }
-                    self.image = image
-                    self.imageView?.image = image
+                    self.showingFullImage = true
+                    self.image = full
+                    self.imageView?.image = full
                     self.zoomScale = 1
                     self.layout()
                 }
