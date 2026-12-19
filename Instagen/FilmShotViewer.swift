@@ -110,6 +110,21 @@
 //  floating toolbar instead of clipping at the status bar
 //  and home indicator.
 //
+//  Round 7 (same evening, Jared's test): the round-6 safe
+//  area fix expanded the shell but not its pages - the
+//  shell's own navigation bar still inset the TabView, so
+//  the bars stayed; the TabView now ignores the safe area
+//  too, and the stage's fit finally equals the hero's.
+//  Three zoom fixes ride along: the stage's depth cap
+//  rises to the cloud's x3000 while a cloud is ready (the
+//  print's own ~x82 cap otherwise); the pager locks while
+//  the stage is zoomed, so a horizontal drag pans the
+//  image instead of turning the page; and zoomed pans now
+//  report the camera mid-drag, so the cloud follows the
+//  pan instead of jumping at release. A magnification
+//  pill (the full-screen cloud's HUD format) shows the
+//  current depth while zoomed.
+//
 
 import SwiftUI
 import UIKit
@@ -190,6 +205,12 @@ struct FilmShotViewer: View {
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
+            // The pages, not just the shell, ignore the safe
+            // area: the shell's own navigation bar was still
+            // insetting the pager, which is where the black
+            // bars above and below the stage actually lived
+            // (round 7). The toolbar floats over the image.
+            .ignoresSafeArea()
             .background(Color.black.opacity(heroFlying ? Double(heroProgress) : 1))
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -456,6 +477,27 @@ private struct FilmShotPage: View {
         }
     }
 
+    /// The stage's magnification, formatted like the
+    /// full-screen cloud's HUD (x7.5, x42, x1.2k).
+    private var magnificationText: String {
+        if stageMagnification < 10 { return String(format: "×%.1f", stageMagnification) }
+        if stageMagnification < 1000 { return String(format: "×%.0f", stageMagnification) }
+        return String(format: "×%.1fk", stageMagnification / 1000)
+    }
+
+    /// The floating depth readout shown while zoomed.
+    private var magnificationPill: some View {
+        Text(magnificationText)
+            .font(.caption.monospacedDigit().weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.black.opacity(0.45), in: Capsule())
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .padding(.bottom, 26)
+            .allowsHitTesting(false)
+    }
+
     /// How far the embedded grain cloud has taken over from
     /// the stage's print: a smoothstep across the first
     /// stretch of pinch (x1.15 to x1.6), and only once the
@@ -495,6 +537,9 @@ private struct FilmShotPage: View {
             ZStack(alignment: .top) {
                 detailsScroll(for: shot, in: geo.size)
                 stageBox(for: shot, in: geo.size)
+                if mode == .fixed, stageMagnification > 1.02 {
+                    magnificationPill
+                }
             }
             .background(Color.black.opacity(heroFlying ? Double(heroProgress) : 1))
             .background(PagerLock(locked: mode == .details, active: isSelected))
@@ -544,7 +589,8 @@ private struct FilmShotPage: View {
                           onZoomChange: { mag, focus in
                               stageMagnification = mag
                               stageFocus = focus
-                          })
+                          },
+                          maxMagnification: cloudModel != nil ? 3000 : 0)
                 .frame(width: size.width, height: stageHeight(in: size))
                 // Never fade the stage out from under the
                 // cloud: at alpha <= 0.01 UIKit hit testing
@@ -1361,6 +1407,10 @@ struct FilmStageView: UIViewRepresentable {
     /// of the image) whenever it changes, so the page can keep
     /// an embedded grain cloud's camera locked 1:1 to this one.
     var onZoomChange: ((Double, CGPoint) -> Void)? = nil
+    /// The deepest magnification the stage may be driven to,
+    /// when the host has somewhere deeper to go (the grain
+    /// cloud's x3000). Zero keeps the print's own cap.
+    var maxMagnification: Double = 0
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -1580,7 +1630,13 @@ struct FilmStageView: UIViewRepresentable {
 
         // MARK: Zoom geometry
 
-        private var maxZoom: CGFloat { max(2, 12 / max(fitScale, 0.001)) }
+        private var maxZoom: CGFloat {
+            // With a grain cloud ready, the dive may run to
+            // the cloud's own depth; the print alone caps at
+            // about 12 screen points per print pixel.
+            if parent.maxMagnification > 0 { return CGFloat(parent.maxMagnification) }
+            return max(2, 12 / max(fitScale, 0.001))
+        }
         private var isZoomed: Bool { zoomScale > 1.05 }
 
         /// Zoom to `newZoom`, keeping the image point under the
@@ -1600,6 +1656,12 @@ struct FilmStageView: UIViewRepresentable {
                                        y: centroid.y - v.y * clamped)
             clampCenter(animated: false)
             reportZoom()
+            // While the stage is zoomed the pager stays
+            // locked: a horizontal drag pans the image, it
+            // never turns the page. (The lock is state-based,
+            // set here where the zoom state changes, so it is
+            // already held before any pan begins.)
+            if isZoomed { lockPager() } else { unlockPager() }
         }
 
         private func clampCenter(animated: Bool) {
@@ -1640,6 +1702,7 @@ struct FilmStageView: UIViewRepresentable {
                 imageView.center = mid
             }
             reportZoom()
+            unlockPager()
         }
 
         // MARK: Pager lock
@@ -1681,9 +1744,13 @@ struct FilmStageView: UIViewRepresentable {
                 didHaptic = false
             case .changed:
                 if isZoomed {
-                    // Pan the image, not the page.
+                    // Pan the image, not the page - and report
+                    // the camera as it moves, so an embedded
+                    // grain cloud pans WITH the drag instead
+                    // of jumping to it at release.
                     imageView?.center = CGPoint(x: panStartCenter.x + translation.x,
                                                 y: panStartCenter.y + translation.y)
+                    reportZoom()
                     return
                 }
                 if direction == .undetermined {
