@@ -124,6 +124,16 @@ struct FilmRollView: View {
                     onSelectionChange: { viewerShotID = $0 })
                 .transition(.identity)
                 .zIndex(1)
+                // Full bleed: the viewer ignores the safe area,
+                // so the stage (and the grain cloud over it)
+                // runs edge to edge under the status bar and
+                // the home indicator, with the toolbar floating
+                // above the image - the Photos arrangement. It
+                // also makes the stage's fit rect the hero
+                // overlay's fit rect exactly (that overlay
+                // already ignores the safe area), so flights
+                // land on the stage's own pixels.
+                .ignoresSafeArea()
             }
         }
         // The hero flight, above the viewer: the tapped cell's

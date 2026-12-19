@@ -97,6 +97,19 @@
 //  full-screen cloud (which now shares the same
 //  preparation, and opens instantly after browsing).
 //
+//  Round 6 (same evening, Jared's test): two fixes. The
+//  stage no longer fades out under the cloud - a fully
+//  transparent UIKit view falls out of hit testing
+//  entirely (alpha <= 0.01 is skipped), so the moment the
+//  crossfade completed, the stage's pinch and pan died
+//  with it and the dive stopped after one zoom. The cloud
+//  is opaque at full fade, so the stage stays at full
+//  opacity beneath it and nothing shows through. And the
+//  viewer now ignores the safe area (see the roll's
+//  overlay): stage and cloud run full bleed under the
+//  floating toolbar instead of clipping at the status bar
+//  and home indicator.
+//
 
 import SwiftUI
 import UIKit
@@ -533,7 +546,14 @@ private struct FilmShotPage: View {
                               stageFocus = focus
                           })
                 .frame(width: size.width, height: stageHeight(in: size))
-                .opacity(heroFlying ? 0 : (1 - cloudOpacity))
+                // Never fade the stage out from under the
+                // cloud: at alpha <= 0.01 UIKit hit testing
+                // skips the container entirely, which killed
+                // every gesture after the first zoom (round
+                // 6). The cloud is opaque once faded in, so
+                // the stage at full opacity beneath it is
+                // never visible - it just stays touchable.
+                .opacity(heroFlying ? 0 : 1)
             if let cloudModel, cloudOpacity > 0 {
                 // The grain cloud, embedded: driven by the
                 // stage's own camera (the same magnification
