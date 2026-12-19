@@ -476,6 +476,65 @@ public final class DevelopmentQueue: ObservableObject {
     /// and full-sensor buffers are large).
     private let workQueue = DispatchQueue(label: "film.lab.development")
 
+    // MARK: Capture-first priority
+
+    /// Capture is priority zero (Jared, field test 2026-12-19):
+    /// while the camera session is live, the viewfinder's frame
+    /// rate and the shutter come first, so development runs at
+    /// utility QoS and a new development does not START within
+    /// a short settle window after the most recent capture -
+    /// the moment the capture pipeline (RAW processing,
+    /// companion encode, the save) is at its busiest. When the
+    /// gallery opens, the session stops, and the lab takes
+    /// foreground priority and runs flat out. The orchestrator
+    /// drives this from session start/stop; the default is
+    /// capture-first, the camera being the app's home state.
+    /// The flag is lock-guarded: it is set from the camera's
+    /// threads and read on the work queue.
+    private let captureFirstLock = NSLock()
+    private var captureFirstStorage = true
+    private var captureFirst: Bool {
+        captureFirstLock.lock()
+        defer { captureFirstLock.unlock() }
+        return captureFirstStorage
+    }
+
+    /// The QoS a fresh kick of the work loop runs at in the
+    /// current mode. A mode flip applies from the next shot
+    /// onward - a development in flight is never preempted.
+    private var currentQoS: DispatchQoS {
+        captureFirst ? .utility : .userInitiated
+    }
+
+    /// Called by the camera orchestrator when the session
+    /// starts (true) and stops (false - the gallery is open,
+    /// or the camera view went away). Leaving capture-first
+    /// kicks the queue so a waiting backlog starts at full
+    /// priority immediately.
+    func setCaptureFirst(_ value: Bool) {
+        captureFirstLock.lock()
+        let changed = captureFirstStorage != value
+        captureFirstStorage = value
+        captureFirstLock.unlock()
+        guard changed else { return }
+        AppLogger.shared.log(.info, "FilmLab",
+            value ? "capture-first ON: development yields to the camera"
+                  : "capture-first OFF: gallery open, development at full priority")
+        if !value {
+            workQueue.async(qos: .userInitiated) { [weak self] in
+                self?.processNext()
+            }
+        }
+    }
+
+    /// When the most recent capture was enqueued (workQueue
+    /// only): the capture-first settle window is measured
+    /// from here.
+    private var lastEnqueueAt = Date.distantPast
+    /// A delayed kick for the settle window is already
+    /// scheduled (workQueue only).
+    private var settleKickPending = false
+
     /// Work items and engine state live only on `workQueue`.
     private var pending: [PendingWork] = []
     private var submittedIDs: Set<UUID> = []
@@ -634,11 +693,12 @@ public final class DevelopmentQueue: ObservableObject {
     // MARK: Work loop (workQueue only below this line, except store hops)
 
     private func submit(_ work: PendingWork) {
-        workQueue.async { [weak self] in
+        workQueue.async(qos: currentQoS) { [weak self] in
             guard let self else { return }
             guard !self.submittedIDs.contains(work.shot.id) else { return }
             self.submittedIDs.insert(work.shot.id)
             self.pending.append(work)
+            self.lastEnqueueAt = Date()
             self.processNext()
         }
     }
@@ -654,6 +714,26 @@ public final class DevelopmentQueue: ObservableObject {
             AppLogger.shared.log(.info, "FilmLab", "queue paused: app is backgrounded (GPU work not permitted); will resume on foreground")
             awaitForeground()
             return
+        }
+
+        // Capture-first settle: in the second after a shutter
+        // press the capture pipeline is at its busiest, which
+        // is exactly when the viewfinder must not stutter.
+        // While the camera is live, a development waits out
+        // the settle window from the most recent enqueue; a
+        // delayed kick starts it when the window passes.
+        if captureFirst {
+            let earliest = lastEnqueueAt.addingTimeInterval(1.0)
+            let now = Date()
+            if now < earliest, !settleKickPending {
+                settleKickPending = true
+                workQueue.asyncAfter(deadline: .now() + earliest.timeIntervalSince(now)) { [weak self] in
+                    guard let self else { return }
+                    self.settleKickPending = false
+                    self.processNext()
+                }
+                return
+            }
         }
 
         isProcessing = true
@@ -690,7 +770,7 @@ public final class DevelopmentQueue: ObservableObject {
                     NotificationCenter.default.removeObserver(observer)
                     self.foregroundObserver = nil
                 }
-                self.workQueue.async { self.processNext() }
+                self.workQueue.async(qos: self.currentQoS) { self.processNext() }
             }
     }
 

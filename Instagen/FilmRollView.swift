@@ -45,6 +45,10 @@ struct FilmRollView: View {
     /// The drag height the print was released at; the exit
     /// flight starts there and blends it out.
     @State private var heroExitDrag: CGFloat = 0
+    /// The viewer overlay's fade at close: the backdrop and
+    /// chrome dissolve instead of snapping off when the
+    /// viewer is removed (Jared's note, 2026-12-19).
+    @State private var viewerFade: Double = 1
     /// The shot currently on stage in the viewer, reported up
     /// by the viewer - the hero only flies home to its own shot.
     @State private var viewerShotID: UUID?
@@ -123,6 +127,7 @@ struct FilmRollView: View {
                     onExitRequested: handleExitRequested,
                     onSelectionChange: { viewerShotID = $0 })
                 .transition(.identity)
+                .opacity(viewerFade)
                 .zIndex(1)
                 // Full bleed: the viewer ignores the safe area,
                 // so the stage (and the grain cloud over it)
@@ -201,10 +206,16 @@ struct FilmRollView: View {
             heroExitDrag = dragHeight
             heroFlying = true
             heroProgress = 1
+            // The backdrop and chrome dissolve across the
+            // flight, so nothing is left to snap off when
+            // the print lands.
+            withAnimation(.easeOut(duration: 0.25)) {
+                viewerFade = 0
+            }
             withAnimation(.easeIn(duration: 0.3)) {
                 heroProgress = 0
             } completion: {
-                closeViewer()
+                removeViewer()
                 heroFlying = false
                 self.heroShotID = nil
                 heroImage = nil
@@ -215,11 +226,26 @@ struct FilmRollView: View {
         }
     }
 
+    /// Close with a fade: dissolve the viewer, then remove
+    /// it. (The hero exit path runs the same fade alongside
+    /// its flight and calls removeViewer() at the landing.)
     private func closeViewer() {
+        withAnimation(.easeOut(duration: 0.25)) {
+            viewerFade = 0
+        } completion: {
+            removeViewer()
+        }
+    }
+
+    /// Take the viewer out of the hierarchy with no
+    /// animation of its own - by now it is fully dissolved -
+    /// and reset the fade for the next open.
+    private func removeViewer() {
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
             selectedShotID = nil
+            viewerFade = 1
         }
     }
 
@@ -319,6 +345,9 @@ private struct FilmShotCell: View {
             }
         }
         .background(Color.white.opacity(0.05))
+        // The tap shape is the cell's own rectangle, full
+        // stop - never the union of whatever is inside.
+        .contentShape(Rectangle())
         .background {
             GeometryReader { geo in
                 Color.clear
@@ -388,11 +417,23 @@ struct FilmFileImage: View {
     @State private var image: UIImage?
 
     var body: some View {
-        Group {
+        // The image is framed EXPLICITLY to the proposed size
+        // inside a GeometryReader. A bare resizable +
+        // scaledToFill chooses its own size: for a landscape
+        // print in a portrait cell it picks a frame wider
+        // than the cell, and while .clipped() hides the
+        // overflow visually, hit testing follows the real
+        // frame - the landscape cell stole taps from its
+        // neighbours (Jared's field report, 2026-12-19).
+        // Framed this way the layout size IS the proposal,
+        // so the picture can never reach outside its cell.
+        GeometryReader { geo in
             if let image {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
             } else {
                 Color.clear
             }

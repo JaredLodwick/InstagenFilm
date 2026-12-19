@@ -93,6 +93,14 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
 
     // MARK: External hooks
     var onHUDMessage: ((String) -> Void)?
+
+    // Live histogram (HistogramSampler.swift): the sampler
+    // bins the feed on its own queue; bins arrive here.
+    var onHistogram: (([Float], [Float], [Float]) -> Void)? {
+        didSet { histogramSampler.onBins = onHistogram }
+    }
+    private let histogramOutput = AVCaptureVideoDataOutput()
+    private let histogramSampler = HistogramSampler()
     var onCameraAccessDenied: (() -> Void)?
     var onLastPhoto: ((UIImage) -> Void)?
     var onCapture: ((CapturedPhoto) -> Void)?
@@ -259,6 +267,25 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
                     self.previewVideoOutput.alwaysDiscardsLateVideoFrames = true
                     if self.session.canAddOutput(self.previewVideoOutput) {
                         self.session.addOutput(self.previewVideoOutput)
+                    }
+                }
+
+                // Live histogram feed (HistogramSampler.swift):
+                // its own BGRA output, delegate attached for
+                // the session's life; the connection stays
+                // disabled until the viewfinder's histogram
+                // toggle enables it, so an off histogram
+                // delivers no frames and costs nothing.
+                if !self.session.outputs.contains(self.histogramOutput) {
+                    self.histogramOutput.videoSettings = [
+                        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+                    ]
+                    self.histogramOutput.alwaysDiscardsLateVideoFrames = true
+                    self.histogramOutput.setSampleBufferDelegate(self.histogramSampler,
+                                                                  queue: self.histogramSampler.queue)
+                    if self.session.canAddOutput(self.histogramOutput) {
+                        self.session.addOutput(self.histogramOutput)
+                        self.histogramOutput.connection(with: .video)?.isEnabled = self.histogramSampler.isEnabled
                     }
                 }
 
@@ -1159,6 +1186,273 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
             device.isSubjectAreaChangeMonitoringEnabled = true
             device.unlockForConfiguration()
         } catch { }
+    }
+
+    // MARK: Manual controls
+
+    /// A snapshot of the active device's manual-control state
+    /// and ranges, read by the orchestrator for the manual
+    /// panel. Device property reads are safe from any thread;
+    /// all writes go through sessionQueue, like the rest of
+    /// the engine.
+    struct ManualControlState {
+        var iso: Float
+        var exposureSeconds: Double
+        var minISO: Float
+        var maxISO: Float
+        var minExposureSeconds: Double
+        var maxExposureSeconds: Double
+        var lensPosition: Float
+        var exposureBias: Float
+        var minExposureBias: Float
+        var maxExposureBias: Float
+    }
+
+    func manualControlState() -> ManualControlState? {
+        guard let device = currentVideoDeviceInput?.device else { return nil }
+        let format = device.activeFormat
+        return ManualControlState(
+            iso: device.iso,
+            exposureSeconds: device.exposureDuration.seconds,
+            minISO: format.minISO,
+            maxISO: format.maxISO,
+            minExposureSeconds: format.exposureDurationRange.start.seconds,
+            maxExposureSeconds: format.exposureDurationRange.end.seconds,
+            lensPosition: device.lensPosition,
+            exposureBias: device.exposureTargetBias,
+            minExposureBias: device.minExposureTargetBias,
+            maxExposureBias: device.maxExposureTargetBias)
+    }
+
+    /// Full manual exposure: the negative is exposed exactly
+    /// as dialled (values clamped to the active format's
+    /// ranges). ProRAW capture accepts custom exposure, and
+    /// the film engine meters the negative it actually gets -
+    /// manual exposure changes the negative, never the
+    /// pipeline.
+    func setManualExposure(iso: Float, seconds: Double) {
+        sessionQueue.async { [weak self] in
+            guard let device = self?.currentVideoDeviceInput?.device else { return }
+            let format = device.activeFormat
+            let clampedISO = min(max(iso, format.minISO), format.maxISO)
+            let clampedSeconds = min(max(seconds, format.exposureDurationRange.start.seconds),
+                                     format.exposureDurationRange.end.seconds)
+            do {
+                try device.lockForConfiguration()
+                device.setExposureModeCustom(
+                    duration: CMTime(seconds: clampedSeconds, preferredTimescale: 1_000_000),
+                    iso: clampedISO, completionHandler: nil)
+                device.unlockForConfiguration()
+            } catch {
+                AppLogger.shared.log(.error, "Camera", "Manual exposure failed: \(error)")
+            }
+        }
+    }
+
+    func setAutoExposure() {
+        sessionQueue.async { [weak self] in
+            guard let device = self?.currentVideoDeviceInput?.device,
+                  device.isExposureModeSupported(.continuousAutoExposure) else { return }
+            do {
+                try device.lockForConfiguration()
+                device.exposureMode = .continuousAutoExposure
+                device.unlockForConfiguration()
+            } catch { }
+        }
+    }
+
+    /// Exposure compensation in auto exposure: steers the
+    /// auto system without taking it over.
+    func setExposureBias(_ bias: Float) {
+        sessionQueue.async { [weak self] in
+            guard let device = self?.currentVideoDeviceInput?.device else { return }
+            let clamped = min(max(bias, device.minExposureTargetBias),
+                              device.maxExposureTargetBias)
+            do {
+                try device.lockForConfiguration()
+                device.setExposureTargetBias(clamped, completionHandler: nil)
+                device.unlockForConfiguration()
+            } catch { }
+        }
+    }
+
+    /// Tap-to-focus/expose, routed through the engine so the
+    /// manual modes are respected: a system the user is
+    /// holding manually (custom exposure, locked focus) is
+    /// never stomped by a tap. Auto systems get a one-shot at
+    /// the point, then return to their continuous modes -
+    /// which keep the point as their aim - once the
+    /// adjustment settles.
+    func focusAndExpose(at devicePoint: CGPoint) {
+        sessionQueue.async { [weak self] in
+            guard let self, let device = self.currentVideoDeviceInput?.device else { return }
+            do {
+                try device.lockForConfiguration()
+                if device.focusMode != .locked,
+                   device.isFocusPointOfInterestSupported {
+                    device.focusPointOfInterest = devicePoint
+                    if device.isFocusModeSupported(.autoFocus) {
+                        device.focusMode = .autoFocus
+                    }
+                }
+                if device.exposureMode != .custom,
+                   device.isExposurePointOfInterestSupported {
+                    device.exposurePointOfInterest = devicePoint
+                    if device.isExposureModeSupported(.autoExpose) {
+                        device.exposureMode = .autoExpose
+                    }
+                }
+                device.unlockForConfiguration()
+            } catch { }
+            self.restoreContinuousAfterSettle()
+        }
+    }
+
+    private func restoreContinuousAfterSettle(attempt: Int = 0) {
+        sessionQueue.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self, let device = self.currentVideoDeviceInput?.device else { return }
+            if (device.isAdjustingFocus || device.isAdjustingExposure), attempt < 4 {
+                self.restoreContinuousAfterSettle(attempt: attempt + 1)
+                return
+            }
+            do {
+                try device.lockForConfiguration()
+                if device.focusMode == .autoFocus,
+                   device.isFocusModeSupported(.continuousAutoFocus) {
+                    device.focusMode = .continuousAutoFocus
+                }
+                if device.exposureMode == .autoExpose,
+                   device.isExposureModeSupported(.continuousAutoExposure) {
+                    device.exposureMode = .continuousAutoExposure
+                }
+                device.unlockForConfiguration()
+            } catch { }
+        }
+    }
+
+    /// Long-press lock: hold focus and exposure at a point.
+    /// Only the auto systems lock - a manual system is
+    /// already being held by the user.
+    func lockFocusAndExposure(at devicePoint: CGPoint) {
+        sessionQueue.async { [weak self] in
+            guard let device = self?.currentVideoDeviceInput?.device else { return }
+            do {
+                try device.lockForConfiguration()
+                if device.focusMode != .locked,
+                   device.isFocusPointOfInterestSupported {
+                    device.focusPointOfInterest = devicePoint
+                }
+                if device.exposureMode != .custom,
+                   device.isExposurePointOfInterestSupported {
+                    device.exposurePointOfInterest = devicePoint
+                }
+                if device.focusMode != .locked,
+                   device.isFocusModeSupported(.locked) {
+                    device.focusMode = .locked
+                }
+                if device.exposureMode != .custom,
+                   device.isExposureModeSupported(.locked) {
+                    device.exposureMode = .locked
+                }
+                device.unlockForConfiguration()
+            } catch { }
+        }
+    }
+
+    /// Release a tap lock back to continuous auto. Manual
+    /// exposure is never in the .locked state, so it is
+    /// untouched; manual focus is guarded by the
+    /// orchestrator, which supersedes the lock when manual
+    /// focus engages.
+    func unlockFocusAndExposure() {
+        sessionQueue.async { [weak self] in
+            guard let device = self?.currentVideoDeviceInput?.device else { return }
+            do {
+                try device.lockForConfiguration()
+                if device.focusMode == .locked,
+                   device.isFocusModeSupported(.continuousAutoFocus) {
+                    device.focusMode = .continuousAutoFocus
+                }
+                if device.exposureMode == .locked,
+                   device.isExposureModeSupported(.continuousAutoExposure) {
+                    device.exposureMode = .continuousAutoExposure
+                }
+                device.unlockForConfiguration()
+            } catch { }
+        }
+    }
+
+    /// Manual focus: lens position 0 (closest) to 1
+    /// (infinity).
+    func setManualFocus(lensPosition: Float) {
+        sessionQueue.async { [weak self] in
+            guard let device = self?.currentVideoDeviceInput?.device else { return }
+            do {
+                try device.lockForConfiguration()
+                device.setFocusModeLocked(withLensPosition: min(max(lensPosition, 0), 1),
+                                          completionHandler: nil)
+                device.unlockForConfiguration()
+            } catch { }
+        }
+    }
+
+    func setAutoFocus() {
+        sessionQueue.async { [weak self] in
+            guard let device = self?.currentVideoDeviceInput?.device,
+                  device.isFocusModeSupported(.continuousAutoFocus) else { return }
+            do {
+                try device.lockForConfiguration()
+                device.focusMode = .continuousAutoFocus
+                device.unlockForConfiguration()
+            } catch { }
+        }
+    }
+
+    /// Locked white balance from a temperature (tint
+    /// neutral): gains are computed for this device and
+    /// clamped to its maximum. The negative records the
+    /// balance and the stocks grade on top of it - the
+    /// digital equivalent of shooting under a filter.
+    func setWhiteBalanceTemperature(_ kelvin: Float) {
+        sessionQueue.async { [weak self] in
+            guard let device = self?.currentVideoDeviceInput?.device,
+                  device.isWhiteBalanceModeSupported(.locked) else { return }
+            let values = AVCaptureDevice.TemperatureAndTintValues(temperature: kelvin, tint: 0)
+            var gains = device.deviceWhiteBalanceGains(for: values)
+            let maxGain = device.maxWhiteBalanceGain
+            gains.redGain = min(max(gains.redGain, 1), maxGain)
+            gains.greenGain = min(max(gains.greenGain, 1), maxGain)
+            gains.blueGain = min(max(gains.blueGain, 1), maxGain)
+            do {
+                try device.lockForConfiguration()
+                device.setWhiteBalanceModeLocked(with: gains, completionHandler: nil)
+                device.unlockForConfiguration()
+            } catch { }
+        }
+    }
+
+    func setAutoWhiteBalance() {
+        sessionQueue.async { [weak self] in
+            guard let device = self?.currentVideoDeviceInput?.device,
+                  device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) else { return }
+            do {
+                try device.lockForConfiguration()
+                device.whiteBalanceMode = .continuousAutoWhiteBalance
+                device.unlockForConfiguration()
+            } catch { }
+        }
+    }
+
+    // MARK: Live histogram
+
+    /// Gate the histogram's frame delivery. The sampler
+    /// also checks its own flag, so a frame already in
+    /// flight when the toggle drops is discarded, not binned.
+    func setHistogramEnabled(_ enabled: Bool) {
+        histogramSampler.isEnabled = enabled
+        sessionQueue.async { [weak self] in
+            self?.histogramOutput.connection(with: .video)?.isEnabled = enabled
+        }
     }
 
     private func configureVideoStabilization() {

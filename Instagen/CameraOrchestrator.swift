@@ -55,6 +55,42 @@ protocol CameraCoordinating: ObservableObject {
 
     func startSession()
     func stopSession()
+
+    // Manual controls: whatever the hardware exposes
+    // (manual exposure, manual focus, locked white balance,
+    // exposure compensation) without breaking the RAW
+    // pipeline - see CameraEngine's manual section.
+    @MainActor var manualExposureEnabled: Bool { get set }
+    @MainActor var manualISO: Float { get set }
+    @MainActor var manualShutterSeconds: Double { get set }
+    @MainActor var manualISORange: ClosedRange<Float> { get }
+    @MainActor var manualShutterRange: ClosedRange<Double> { get }
+    @MainActor var exposureBias: Float { get set }
+    @MainActor var exposureBiasRange: ClosedRange<Float> { get }
+    @MainActor var manualFocusEnabled: Bool { get set }
+    @MainActor var manualLensPosition: Float { get set }
+    @MainActor var manualWBEnabled: Bool { get set }
+    @MainActor var wbTemperature: Float { get set }
+    @MainActor var focusExposureLocked: Bool { get }
+
+    @MainActor func setManualExposureEnabled(_ enabled: Bool)
+    @MainActor func applyManualExposure()
+    @MainActor func setExposureBias(_ bias: Float)
+    @MainActor func setManualFocusEnabled(_ enabled: Bool)
+    @MainActor func applyManualFocus()
+    @MainActor func setManualWBEnabled(_ enabled: Bool)
+    @MainActor func applyManualWB()
+    @MainActor func focusAndExpose(at devicePoint: CGPoint)
+    @MainActor func lockFocusAndExposure(at devicePoint: CGPoint)
+    @MainActor func unlockFocusAndExposure()
+    @MainActor func resetManualControls()
+
+    // Live histogram: normalised RGB bins of the raw feed.
+    @MainActor var histogramRed: [Float] { get }
+    @MainActor var histogramGreen: [Float] { get }
+    @MainActor var histogramBlue: [Float] { get }
+    @MainActor var histogramEnabled: Bool { get }
+    @MainActor func setHistogramEnabled(_ enabled: Bool)
 }
 
 
@@ -149,6 +185,14 @@ final class CameraOrchestrator: NSObject, CameraCoordinating {
             }
         }
 
+        cameraEngine.onHistogram = { [weak self] red, green, blue in
+            Task { @MainActor in
+                self?.histogramRed = red
+                self?.histogramGreen = green
+                self?.histogramBlue = blue
+            }
+        }
+
         cameraEngine.onCameraAccessDenied = { [weak self] in
             self?.showCameraDeniedAlert = true
         }
@@ -218,6 +262,7 @@ final class CameraOrchestrator: NSObject, CameraCoordinating {
             return
         }
         cameraEngine.stopSession()
+        lab?.setCaptureFirst(false)
         stopObservingVolumeButtons()
     }
 
@@ -226,10 +271,143 @@ final class CameraOrchestrator: NSObject, CameraCoordinating {
     func startSession() {
         guard UserDefaults.standard.string(forKey: "settings.screenshotBackgroundFilename")?.isEmpty ?? true else { return }
         cameraEngine.startSession()
+        // The camera is live: development yields to it.
+        lab?.setCaptureFirst(true)
     }
-    
+
     func stopSession() {
         cameraEngine.stopSession()
+        // The camera is off (the gallery is up): the lab gets
+        // full priority until the session restarts.
+        lab?.setCaptureFirst(false)
+    }
+
+    // MARK: Manual controls
+
+    @MainActor @Published var manualExposureEnabled = false
+    @MainActor @Published var manualISO: Float = 100
+    @MainActor @Published var manualShutterSeconds: Double = 1.0 / 60
+    @MainActor @Published var manualISORange: ClosedRange<Float> = 50...1600
+    @MainActor @Published var manualShutterRange: ClosedRange<Double> = (1.0 / 2000)...1.0
+    @MainActor @Published var exposureBias: Float = 0
+    @MainActor @Published var exposureBiasRange: ClosedRange<Float> = -2...2
+    @MainActor @Published var manualFocusEnabled = false
+    @MainActor @Published var manualLensPosition: Float = 1
+    @MainActor @Published var manualWBEnabled = false
+    @MainActor @Published var wbTemperature: Float = 5600
+    @MainActor @Published var focusExposureLocked = false
+
+    @MainActor
+    func setManualExposureEnabled(_ enabled: Bool) {
+        manualExposureEnabled = enabled
+        if enabled {
+            // Seed from wherever auto had landed so manual
+            // starts from a sane exposure, and learn the
+            // active format's ranges for the panel's sliders.
+            if let state = cameraEngine.manualControlState() {
+                manualISO = state.iso
+                manualShutterSeconds = state.exposureSeconds
+                manualISORange = state.minISO...state.maxISO
+                manualShutterRange = state.minExposureSeconds...state.maxExposureSeconds
+                exposureBiasRange = state.minExposureBias...state.maxExposureBias
+            }
+            applyManualExposure()
+        } else {
+            cameraEngine.setAutoExposure()
+        }
+    }
+
+    @MainActor
+    func applyManualExposure() {
+        guard manualExposureEnabled else { return }
+        cameraEngine.setManualExposure(iso: manualISO, seconds: manualShutterSeconds)
+    }
+
+    @MainActor
+    func setExposureBias(_ bias: Float) {
+        exposureBias = bias
+        cameraEngine.setExposureBias(bias)
+    }
+
+    @MainActor
+    func setManualFocusEnabled(_ enabled: Bool) {
+        manualFocusEnabled = enabled
+        if enabled {
+            // Manual focus supersedes a tap lock (both hold
+            // the lens; the device cannot tell them apart).
+            focusExposureLocked = false
+            if let state = cameraEngine.manualControlState() {
+                manualLensPosition = state.lensPosition
+            }
+            applyManualFocus()
+        } else {
+            cameraEngine.setAutoFocus()
+        }
+    }
+
+    @MainActor
+    func applyManualFocus() {
+        guard manualFocusEnabled else { return }
+        cameraEngine.setManualFocus(lensPosition: manualLensPosition)
+    }
+
+    @MainActor
+    func setManualWBEnabled(_ enabled: Bool) {
+        manualWBEnabled = enabled
+        if enabled {
+            applyManualWB()
+        } else {
+            cameraEngine.setAutoWhiteBalance()
+        }
+    }
+
+    @MainActor
+    func applyManualWB() {
+        guard manualWBEnabled else { return }
+        cameraEngine.setWhiteBalanceTemperature(wbTemperature)
+    }
+
+    @MainActor
+    func focusAndExpose(at devicePoint: CGPoint) {
+        cameraEngine.focusAndExpose(at: devicePoint)
+    }
+
+    @MainActor
+    func lockFocusAndExposure(at devicePoint: CGPoint) {
+        focusExposureLocked = true
+        cameraEngine.lockFocusAndExposure(at: devicePoint)
+    }
+
+    @MainActor
+    func unlockFocusAndExposure() {
+        focusExposureLocked = false
+        cameraEngine.unlockFocusAndExposure()
+    }
+
+    // MARK: Live histogram
+
+    @MainActor @Published var histogramRed: [Float] = []
+    @MainActor @Published var histogramGreen: [Float] = []
+    @MainActor @Published var histogramBlue: [Float] = []
+    @MainActor @Published var histogramEnabled = false
+
+    @MainActor
+    func setHistogramEnabled(_ enabled: Bool) {
+        histogramEnabled = enabled
+        cameraEngine.setHistogramEnabled(enabled)
+    }
+
+    /// A camera switch resets the device itself to auto
+    /// everything (configureDefaultFocusAndExposure); mirror
+    /// that here so the panel never claims a state the
+    /// device is not actually in.
+    @MainActor
+    func resetManualControls() {
+        manualExposureEnabled = false
+        manualFocusEnabled = false
+        manualWBEnabled = false
+        focusExposureLocked = false
+        exposureBias = 0
     }
 
     private func startObservingVolumeButtons() {

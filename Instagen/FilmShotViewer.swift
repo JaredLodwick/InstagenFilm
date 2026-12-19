@@ -175,6 +175,7 @@ import UIKit
 import Metal
 import MetalKit
 import CoreMotion
+import ImageIO
 
 struct FilmShotViewer: View {
     /// The roll's shots in grid order, snapshotted as the viewer
@@ -442,7 +443,9 @@ private struct FilmShotPage: View {
     @State private var showDeleteConfirmation = false
     @State private var redevelopedNotice = false
     @State private var shareZipURL: URL?
-    @State private var showGrainCloud = false
+    /// Camera data read out of the shot's own files (the
+    /// negative's EXIF plus the print's facts), loaded below.
+    @State private var captureInfo: CaptureInfo?
     /// The stage currently expanded inside the Stages card (nil =
     /// the thumbnail grid). Replaced the segmented stage picker on
     /// 2026-12-17: one grid, tap to open, tap again to close.
@@ -486,19 +489,6 @@ private struct FilmShotPage: View {
             }
         }
         .background(Color.black.opacity(heroFlying ? Double(heroProgress) : 1))
-        .fullScreenCover(isPresented: $showGrainCloud) {
-            if let shot, let developed = shot.developedFilename {
-                // The cloud re-simulates the shot from its seed and
-                // its effective stock (preset + stored auto-print
-                // factors + its overrides), reading densities back
-                // out of this print - the inversion must use the
-                // exact print values that made the print.
-                GrainCloudView(
-                    seed: shot.seed,
-                    stock: shot.effectiveStock,
-                    imageURL: store.url(for: developed))
-            }
-        }
         .task(id: shotID) {
             // The share zip is page-level work, but it must
             // never sit on the open. It used to build right
@@ -872,6 +862,8 @@ private struct FilmShotPage: View {
         VStack(alignment: .leading, spacing: 16) {
             metadata(for: shot)
 
+            cameraDataSection(for: shot)
+
             stagesSection(for: shot)
 
             diagnosticsSection(for: shot)
@@ -1071,6 +1063,146 @@ private struct FilmShotPage: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
+    }
+
+    /// Camera data: whatever the shot's own files know about
+    /// the capture, listed as label/value rows. The negative
+    /// (the ProRAW DNG) carries the full EXIF record - camera,
+    /// lens, the exposure trio, focal length, white balance,
+    /// metering, flash - so the section reads it from there,
+    /// falling back to Apple's rendering, then the companion.
+    /// Print facts (dimensions, HDR, file sizes) come from
+    /// the developed files themselves. Rows whose data is
+    /// absent are simply left out.
+    private struct CaptureInfo {
+        var rows: [(label: String, value: String)]
+    }
+
+    private func cameraDataSection(for shot: FilmShot) -> some View {
+        Group {
+            if let captureInfo, !captureInfo.rows.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Camera data")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                    VStack(spacing: 5) {
+                        ForEach(Array(captureInfo.rows.enumerated()), id: \.offset) { _, row in
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(row.label)
+                                    .foregroundStyle(.white.opacity(0.55))
+                                Spacer(minLength: 12)
+                                Text(row.value)
+                                    .foregroundStyle(.white.opacity(0.9))
+                                    .multilineTextAlignment(.trailing)
+                            }
+                            .font(.caption)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(Color.white.opacity(0.05))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+            }
+        }
+        .task(id: shot.id) {
+            // URLs resolve here (store access); the reads
+            // themselves are header-only and run detached.
+            let negativeURL = (shot.dngFilename ?? shot.normalPhotoFilename ?? shot.companionFilename)
+                .flatMap { store.url(for: $0) }
+            let printURL = shot.developedFilename.flatMap { store.url(for: $0) }
+            let dngURL = shot.dngFilename.flatMap { store.url(for: $0) }
+            let isRAW = shot.negativeIsRAW
+            let hasHDR = shot.developedHDRFilename != nil
+            captureInfo = await Task.detached(priority: .utility) {
+                Self.readCaptureInfo(negativeURL: negativeURL, printURL: printURL,
+                                     dngURL: dngURL, negativeIsRAW: isRAW, hasHDR: hasHDR)
+            }.value
+        }
+    }
+
+    private static func readCaptureInfo(negativeURL: URL?, printURL: URL?,
+                                        dngURL: URL?, negativeIsRAW: Bool,
+                                        hasHDR: Bool) -> CaptureInfo {
+        var rows: [(label: String, value: String)] = []
+
+        func properties(of url: URL?) -> [String: Any]? {
+            guard let url,
+                  let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            return CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
+        }
+
+        if let props = properties(of: negativeURL) {
+            let tiff = props[kCGImagePropertyTIFFDictionary as String] as? [String: Any]
+            let exif = props[kCGImagePropertyExifDictionary as String] as? [String: Any]
+            if let model = tiff?[kCGImagePropertyTIFFModel as String] as? String {
+                rows.append(("Camera", model))
+            }
+            if let lens = exif?[kCGImagePropertyExifLensModel as String] as? String {
+                rows.append(("Lens", lens))
+            }
+            if let seconds = exif?[kCGImagePropertyExifExposureTime as String] as? Double {
+                rows.append(("Shutter", exifShutterText(seconds)))
+            }
+            if let fNumber = exif?[kCGImagePropertyExifFNumber as String] as? Double {
+                rows.append(("Aperture", String(format: "f/%.1f", fNumber)))
+            }
+            if let iso = (exif?[kCGImagePropertyExifISOSpeedRatings as String] as? [Int])?.first {
+                rows.append(("ISO", "\(iso)"))
+            }
+            if let bias = exif?[kCGImagePropertyExifExposureBiasValue as String] as? Double,
+               abs(bias) > 0.001 {
+                rows.append(("Exposure bias", String(format: "%+.1f EV", bias)))
+            }
+            if let focal = exif?[kCGImagePropertyExifFocalLength as String] as? Double {
+                var text = String(format: "%.1f mm", focal)
+                if let equiv = exif?[kCGImagePropertyExifFocalLenIn35mmFilm as String] as? Int {
+                    text += " (\(equiv) mm equiv.)"
+                }
+                rows.append(("Focal length", text))
+            }
+            if let wb = exif?[kCGImagePropertyExifWhiteBalance as String] as? Int {
+                rows.append(("White balance", wb == 1 ? "Manual" : "Auto"))
+            }
+            if let metering = exif?[kCGImagePropertyExifMeteringMode as String] as? Int {
+                let names = [1: "Average", 2: "Center-weighted", 3: "Spot",
+                             4: "Multi-spot", 5: "Pattern", 6: "Partial"]
+                if let name = names[metering] {
+                    rows.append(("Metering", name))
+                }
+            }
+            if let flash = exif?[kCGImagePropertyExifFlash as String] as? Int {
+                rows.append(("Flash", (flash & 1) == 1 ? "Fired" : "Off"))
+            }
+            if let w = props[kCGImagePropertyPixelWidth as String] as? Int,
+               let h = props[kCGImagePropertyPixelHeight as String] as? Int {
+                rows.append(("Negative", "\(w) × \(h)" + (negativeIsRAW ? " · DNG" : "")))
+            }
+        }
+
+        if let printProps = properties(of: printURL),
+           let w = printProps[kCGImagePropertyPixelWidth as String] as? Int,
+           let h = printProps[kCGImagePropertyPixelHeight as String] as? Int {
+            rows.append(("Print", "\(w) × \(h)" + (hasHDR ? " · HDR master kept" : "")))
+        }
+
+        func sizeRow(_ label: String, _ url: URL?) {
+            guard let url,
+                  let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  let size = attrs[.size] as? Int else { return }
+            rows.append((label, ByteCountFormatter.string(fromByteCount: Int64(size),
+                                                          countStyle: .file)))
+        }
+        sizeRow("Negative file", dngURL)
+        sizeRow("Print file", printURL)
+
+        return CaptureInfo(rows: rows)
+    }
+
+    private static func exifShutterText(_ seconds: Double) -> String {
+        if seconds >= 1 { return String(format: "%.1f s", seconds) }
+        if seconds <= 0 { return "-" }
+        return "1/\(Int((1.0 / seconds).rounded()))"
     }
 
     /// Pipeline diagnostics: the per-stage record the lab wrote during
@@ -1369,16 +1501,6 @@ private struct FilmShotPage: View {
             } label: {
                 Label(showLabControls ? "Hide Lab Controls" : "Re-develop",
                       systemImage: showLabControls ? "chevron.up" : "slider.horizontal.3")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-
-            // The grain cloud: fly through this print's emulsion,
-            // from the whole frame down to a single crystal.
-            Button {
-                showGrainCloud = true
-            } label: {
-                Label("Grain Cloud", systemImage: "atom")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)

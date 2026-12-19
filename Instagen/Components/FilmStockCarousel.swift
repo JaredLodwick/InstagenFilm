@@ -148,6 +148,16 @@ struct FilmStockCarousel: View {
     @State private var touchWasTap: Bool = false
     @State private var menuOpenAtTouchDown: Bool = false
     @State private var isProgrammaticSnap: Bool = false
+    /// Scroll-derived selection writes (the live center write
+    /// and the rest snap) stay closed until the appear
+    /// positioning has completed. At cold start the scroll
+    /// view sits at offset 0 - the first copy, Glacier's
+    /// neighbourhood - and the centers reports that arrive
+    /// before handleAppear's scroll to the restored stock
+    /// lands used to write that first stock into the
+    /// selection, stomping the persisted loaded stock on
+    /// every launch (and persisting the stomp).
+    @State private var didCompleteInitialPositioning: Bool = false
     @State private var liveCenterStock: FilmStockID?
     @State private var closeWorkItem: DispatchWorkItem?
     @State private var snapWorkItem: DispatchWorkItem?
@@ -477,8 +487,11 @@ struct FilmStockCarousel: View {
                 // original only wrote its store from select()
                 // and the snap; the passing labels during a
                 // programmatic scroll must not rewrite the
-                // loaded stock).
-                if !isProgrammaticSnap && selection != item.base {
+                // loaded stock). Also never before the initial
+                // positioning completes: at cold start the
+                // unscrolled first copy sits under the pill,
+                // and its nearest stock is not a user choice.
+                if didCompleteInitialPositioning && !isProgrammaticSnap && selection != item.base {
                     selection = item.base
                 }
                 if isPickerActive {
@@ -574,6 +587,9 @@ struct FilmStockCarousel: View {
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
                 isProgrammaticSnap = false
+                // The restored stock is centered; from here
+                // on, scroll-derived writes are user intent.
+                didCompleteInitialPositioning = true
             }
         }
     }
@@ -611,7 +627,7 @@ struct FilmStockCarousel: View {
     private func scheduleSnapAfterRest(localCenterX: CGFloat, proxy: ScrollViewProxy) {
         cancelSnap()
         let work = DispatchWorkItem {
-            guard !isProgrammaticSnap else { return }
+            guard didCompleteInitialPositioning, !isProgrammaticSnap else { return }
             guard let item = nearestItemToCenter(localCenterX: localCenterX) else { return }
             if selection != item.base {
                 selection = item.base

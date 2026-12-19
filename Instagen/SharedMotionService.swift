@@ -25,6 +25,16 @@ final class SharedMotionService {
     var pitch: Double = 0
     var roll: Double = 0
 
+    /// Horizon angle in degrees, for the viewfinder level
+    /// gauge: the angle a world-level line makes against the
+    /// device's portrait frame - rotate a horizontal line by
+    /// this and it stays parallel to the horizon. Derived
+    /// from the gravity vector, so it is continuous through
+    /// every orientation (no gimbal lock). Holds its last
+    /// value while the device lies nearly flat, where the
+    /// horizon is undefined.
+    var horizonAngle: Double = 0
+
     // MARK: - Published properties (from MotionManager / GlassTypes)
 
     var tiltAngle: Double = 0.0
@@ -61,6 +71,10 @@ final class SharedMotionService {
     private let pitchRollDeadZone: Double = 0.008  // ~0.46 degrees in radians
     private var lastReportedPitch: Double = 0
     private var lastReportedRoll: Double = 0
+
+    // Dead-zone filter for the horizon angle (tighter: the
+    // level gauge reads every step)
+    private var lastReportedHorizon: Double = 0
 
     // Dead-zone filter for tiltAngle
     private let tiltAngleDeadZone: Double = 0.3  // degrees
@@ -197,6 +211,19 @@ final class SharedMotionService {
             if abs(newRoll - self.lastReportedRoll) > self.pitchRollDeadZone {
                 self.lastReportedRoll = newRoll
                 self.roll = newRoll
+            }
+
+            // Horizon angle for the viewfinder level, from
+            // gravity's direction in the screen plane. Skipped
+            // while the device is nearly flat (gravity mostly
+            // along z): the horizon is undefined there, so the
+            // gauge holds its last reading.
+            if abs(dm.gravity.z) < 0.9 {
+                let newHorizon = atan2(dm.gravity.x, -dm.gravity.y) * 180 / .pi
+                if abs(newHorizon - self.lastReportedHorizon) > 0.2 {
+                    self.lastReportedHorizon = newHorizon
+                    self.horizonAngle = newHorizon
+                }
             }
 
             // tiltAngle — same logic as MotionManager in GlassTypes, with dead-zone filter

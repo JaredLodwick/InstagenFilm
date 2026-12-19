@@ -25,6 +25,13 @@ struct CameraPreview: UIViewRepresentable {
     var horizontalSwipesEnabled: Bool = true
     var onSwipeUp: (() -> Void)? = nil
     var onTap: (() -> Void)? = nil
+    /// Tap-to-focus: receives the point in device coordinates
+    /// (converted exactly by the preview layer) and in view
+    /// coordinates (for the reticle). The engine applies it,
+    /// respecting the manual modes.
+    var onFocusTap: ((CGPoint, CGPoint) -> Void)? = nil
+    /// Long-press: lock focus/exposure at the point.
+    var onLockTap: ((CGPoint, CGPoint) -> Void)? = nil
 
     func makeUIView(context: Context) -> PreviewView {
         let view = PreviewView()
@@ -55,6 +62,10 @@ struct CameraPreview: UIViewRepresentable {
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleFocusTap(_:)))
         tap.numberOfTapsRequired = 1
 
+        // Long-press: lock focus/exposure at the point
+        let longPress = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLockPress(_:)))
+        longPress.minimumPressDuration = 0.5
+
         // Allow simultaneous recognition with other gestures (e.g., focus tap)
         left.cancelsTouchesInView = false
         right.cancelsTouchesInView = false
@@ -67,6 +78,7 @@ struct CameraPreview: UIViewRepresentable {
         view.addGestureRecognizer(up)
         view.addGestureRecognizer(down)
         view.addGestureRecognizer(tap)
+        view.addGestureRecognizer(longPress)
 
         return view
     }
@@ -79,7 +91,8 @@ struct CameraPreview: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onSwipeUp: onSwipeUp, onTap: onTap)
+        Coordinator(onSwipeUp: onSwipeUp, onTap: onTap,
+                    onFocusTap: onFocusTap, onLockTap: onLockTap)
     }
 
     @MainActor
@@ -90,12 +103,18 @@ struct CameraPreview: UIViewRepresentable {
 
         private let onSwipeUp: (() -> Void)?
         private let onTap: (() -> Void)?
+        private let onFocusTap: ((CGPoint, CGPoint) -> Void)?
+        private let onLockTap: ((CGPoint, CGPoint) -> Void)?
         var viewFinderRect: CGRect = .zero
         var horizontalSwipesEnabled: Bool = true
 
-        init(onSwipeUp: (() -> Void)?, onTap: (() -> Void)?) {
+        init(onSwipeUp: (() -> Void)?, onTap: (() -> Void)?,
+             onFocusTap: ((CGPoint, CGPoint) -> Void)?,
+             onLockTap: ((CGPoint, CGPoint) -> Void)?) {
             self.onSwipeUp = onSwipeUp
             self.onTap = onTap
+            self.onFocusTap = onFocusTap
+            self.onLockTap = onLockTap
         }
 
         @objc func handleSwipe(_ gesture: UISwipeGestureRecognizer) {
@@ -145,69 +164,20 @@ struct CameraPreview: UIViewRepresentable {
 
             AppLogger.shared.log(.debug, "Camera", "Focus tap at (\(Int(point.x)), \(Int(point.y)))")
             onTap?()
-            focus(at: point, in: previewView)
+            // The layer converts the point exactly (it owns
+            // the crop and rotation); the engine applies it so
+            // the manual modes are respected, and the screen
+            // draws the reticle at the view point.
+            let devicePoint = previewView.videoPreviewLayer.captureDevicePointConverted(fromLayerPoint: point)
+            onFocusTap?(devicePoint, point)
         }
 
-        private func focus(at point: CGPoint, in view: PreviewView) {
-            guard let device = (view.videoPreviewLayer.session?.inputs.first as? AVCaptureDeviceInput)?.device else { return }
-
-            // Show visual feedback (yellow square)
-            showFocusIndicator(at: point, in: view)
-
-            // Convert UI point to camera coordinate system (0,0 to 1,1)
-            let devicePoint = view.videoPreviewLayer.captureDevicePointConverted(fromLayerPoint: point)
-
-            do {
-                try device.lockForConfiguration()
-
-                // Set focus point and mode
-                if device.isFocusPointOfInterestSupported && device.isFocusModeSupported(.autoFocus) {
-                    device.focusPointOfInterest = devicePoint
-                    device.focusMode = .autoFocus
-                }
-
-                // Set exposure point and mode
-                if device.isExposurePointOfInterestSupported && device.isExposureModeSupported(.autoExpose) {
-                    device.exposurePointOfInterest = devicePoint
-                    device.exposureMode = .autoExpose
-                }
-
-                // Enable monitoring so focus can reset if subject changes significantly
-                device.isSubjectAreaChangeMonitoringEnabled = true
-                device.unlockForConfiguration()
-            } catch {
-                AppLogger.shared.log(.error, "Camera", "Failed to lock device for focus configuration: \(error)")
-            }
-        }
-
-        private func showFocusIndicator(at point: CGPoint, in view: UIView) {
-            // Remove any existing focus indicators (tag 999)
-            view.subviews.filter { $0.tag == 999 }.forEach { $0.removeFromSuperview() }
-
-            let size: CGFloat = 70
-            let focusView = UIView(frame: CGRect(x: 0, y: 0, width: size, height: size))
-            focusView.center = point
-            focusView.backgroundColor = .clear
-            focusView.layer.borderColor = UIColor.white.cgColor
-            focusView.layer.borderWidth = 1
-            focusView.layer.cornerRadius = size / 2
-            focusView.tag = 999
-
-            view.addSubview(focusView)
-
-            // Animate: Start slightly larger -> scale down -> delay -> fade out
-            focusView.transform = CGAffineTransform(scaleX: 1.25, y: 1.25)
-            focusView.alpha = 1.0
-
-            UIView.animate(withDuration: 0.25, animations: {
-                focusView.transform = .identity
-            }, completion: { _ in
-                UIView.animate(withDuration: 0.25, delay: 0.5, options: [], animations: {
-                    focusView.alpha = 0.0
-                }, completion: { _ in
-                    focusView.removeFromSuperview()
-                })
-            })
+        @objc func handleLockPress(_ gesture: UILongPressGestureRecognizer) {
+            guard gesture.state == .began,
+                  let previewView = gesture.view as? PreviewView else { return }
+            let point = gesture.location(in: previewView)
+            let devicePoint = previewView.videoPreviewLayer.captureDevicePointConverted(fromLayerPoint: point)
+            onLockTap?(devicePoint, point)
         }
     }
     
@@ -324,6 +294,18 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// (PHASE3-NOTES §3).
     @State private var showFilmRoll: Bool = false
 
+    /// Manual controls panel visibility (the "M" button in
+    /// the preview controls row).
+    @State private var showManualPanel = false
+
+    /// The tap-to-focus reticle, in the viewfinder stack's
+    /// own coordinates: where it sits, whether it is a lock
+    /// (persists, amber) or a plain tap (fades), and a token
+    /// so a stale fade timer cannot clear a newer reticle.
+    @State private var reticlePoint: CGPoint?
+    @State private var reticleLocked = false
+    @State private var reticleToken = 0
+
     // The viewfinder Lab Controls were retired on Dec 16, 2026:
     // the stocks are dialed in, so the camera screen carries no
     // EXP/CON/... chips or slider cards, and captures develop the
@@ -336,6 +318,16 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // the loaded stock alone (no overrides), exactly as a capture
     // now develops the pure stock.
     @AppStorage("film.printPreviewEnabled") private var printPreviewEnabled: Bool = false
+    // Capture grid over the viewfinder: 0 = off, 1 = rule of
+    // thirds, 2 = golden ratio. Cycled by the grid button in
+    // the viewfinder's control row; persists across launches.
+    @AppStorage("settings.captureGrid") private var captureGrid: Int = 0
+
+    /// Live histogram in the viewfinder: the raw feed's RGB
+    /// distribution (not the print preview's) - the exposure
+    /// readout for the manual controls. Persisted like the
+    /// grid.
+    @AppStorage("settings.liveHistogram") private var liveHistogram = false
     // (The film.printPreviewGrain AppStorage went with the
     // GRAIN toggle, Dec 16, 2026: preview grain is always on.)
     @StateObject private var previewController = FilmPreviewController()
@@ -451,6 +443,25 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                         isZoomSliderExpanded = false
                     }
                 }
+            }, onFocusTap: { devicePoint, viewPoint in
+                // A fresh tap releases a lock before re-aiming.
+                if camera.focusExposureLocked {
+                    camera.unlockFocusAndExposure()
+                }
+                camera.focusAndExpose(at: devicePoint)
+                showReticle(at: viewPoint, locked: false)
+            }, onLockTap: { devicePoint, viewPoint in
+                if camera.focusExposureLocked {
+                    camera.unlockFocusAndExposure()
+                    reticlePoint = nil
+                    reticleLocked = false
+                } else {
+                    camera.lockFocusAndExposure(at: devicePoint)
+                    showReticle(at: viewPoint, locked: true)
+                    let generator = UIImpactFeedbackGenerator(style: .medium)
+                    generator.prepare()
+                    generator.impactOccurred()
+                }
             })
             // The print preview replaces what the viewfinder SHOWS
             // when on; the raw layer stays mounted underneath for
@@ -474,6 +485,18 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             Color.black
                 .opacity(shutterFlashOpacity)
                 .allowsHitTesting(false)
+
+            // Tap-to-focus reticle (amber while locked). It
+            // lives in the preview view's own coordinate space,
+            // so the point the coordinator reports lands
+            // exactly under the user's finger.
+            if let reticlePoint {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(reticleLocked ? Color.yellow : Color.white, lineWidth: 1.5)
+                    .frame(width: 64, height: 64)
+                    .position(reticlePoint)
+                    .allowsHitTesting(false)
+            }
         }
         .logLifecycle("CameraPreview")
         .frame(width: width, height: baseViewFinderHeight)
@@ -506,6 +529,11 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         }
         .onChangeCompat(of: camera.activeCameraID) { _ in
             previewController.refreshConnection()
+            // A camera switch resets the device to auto
+            // everything; the manual state follows it.
+            camera.resetManualControls()
+            reticlePoint = nil
+            reticleLocked = false
         }
         .onChangeCompat(of: showFilmRoll) { isOpen in
             updatePreviewPause()
@@ -600,6 +628,22 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     }
 
     @ViewBuilder
+    /// Show the focus reticle; a plain tap's reticle fades
+    /// after a moment, a lock's stays until it is released.
+    private func showReticle(at point: CGPoint, locked: Bool) {
+        reticleToken += 1
+        let token = reticleToken
+        reticlePoint = point
+        reticleLocked = locked
+        if !locked {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                if reticleToken == token, !reticleLocked {
+                    reticlePoint = nil
+                }
+            }
+        }
+    }
+
     private func viewFinderGuideOverlay(width: CGFloat, height: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat, slideUpDistance: CGFloat) -> some View {
         // Viewfinder area used for capture guide + position
         Color.clear
@@ -645,6 +689,56 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             Spacer(minLength: 0)
             HStack(spacing: 8) {
                 Spacer()
+                // Live histogram toggle: the feed's RGB
+                // distribution in the viewfinder's top-left.
+                GlassCircleButton(size: 44) {
+                    let generator = UIImpactFeedbackGenerator(style: .medium)
+                    generator.prepare()
+                    generator.impactOccurred()
+                    liveHistogram.toggle()
+                } label: {
+                    Image(systemName: "chart.bar.xaxis")
+                        .symbolRenderingMode(.hierarchical)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .opacity(liveHistogram ? 1 : 0.5)
+                }
+                .accessibilityLabel(liveHistogram ? "Live histogram on" : "Live histogram off")
+                // Manual controls: opens the manual panel
+                // (exposure, focus, white balance). Lit while
+                // the panel is open or any system is manual.
+                GlassCircleButton(size: 44) {
+                    let generator = UIImpactFeedbackGenerator(style: .medium)
+                    generator.prepare()
+                    generator.impactOccurred()
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        showManualPanel.toggle()
+                    }
+                } label: {
+                    Text("M")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(.primary)
+                        .opacity(showManualPanel || camera.manualExposureEnabled || camera.manualFocusEnabled || camera.manualWBEnabled ? 1 : 0.5)
+                }
+                .accessibilityLabel("Manual controls")
+                // Capture grid: cycles off -> rule of thirds ->
+                // golden ratio. Dimmed while off, like a mode
+                // that is asleep.
+                GlassCircleButton(size: 44) {
+                    let generator = UIImpactFeedbackGenerator(style: .medium)
+                    generator.prepare()
+                    generator.impactOccurred()
+                    captureGrid = (captureGrid + 1) % 3
+                } label: {
+                    Image(systemName: "grid")
+                        .symbolRenderingMode(.hierarchical)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .opacity(captureGrid == 0 ? 0.5 : 1)
+                }
+                .accessibilityLabel(captureGrid == 0 ? "Capture grid off"
+                                    : captureGrid == 1 ? "Capture grid: rule of thirds"
+                                    : "Capture grid: golden ratio")
                 // Print preview toggle: the viewfinder shows the
                 // loaded stock's approximate print.
                 GlassCircleButton(size: 44) {
@@ -1028,6 +1122,41 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 slideUpDistance: slideUpDistance
             )
 
+            // Capture grid, inside the viewfinder rect, riding
+            // the same slide as the guide overlay.
+            if captureGrid > 0 {
+                CaptureGridView(mode: captureGrid)
+                    .frame(width: width, height: viewFinderHeight)
+                    .position(x: width / 2, y: viewFinderTop + viewFinderHeight / 2)
+                    .offset(y: -styleMenuProgress * slideUpDistance)
+                    .allowsHitTesting(false)
+                    .zIndex(0.3)
+            }
+
+            // The live histogram, top-left inside the
+            // viewfinder. Its own appear/disappear drives
+            // the engine's frame delivery, so an off
+            // histogram costs nothing.
+            if liveHistogram {
+                HistogramView(red: camera.histogramRed,
+                              green: camera.histogramGreen,
+                              blue: camera.histogramBlue)
+                    .frame(width: 118, height: 38)
+                    .position(x: 71, y: viewFinderTop + 27)
+                    .offset(y: -styleMenuProgress * slideUpDistance)
+                    .allowsHitTesting(false)
+                    .zIndex(0.4)
+                    .onAppear { camera.setHistogramEnabled(true) }
+                    .onDisappear { camera.setHistogramEnabled(false) }
+            }
+
+            // The level gauge, dead centre of the viewfinder.
+            LevelGaugeView(rotationAngle: rotationAngle)
+                .position(x: width / 2, y: viewFinderTop + viewFinderHeight / 2)
+                .offset(y: -styleMenuProgress * slideUpDistance)
+                .allowsHitTesting(false)
+                .zIndex(0.3)
+
             if isZoomSliderVisible {
                 ZoomSlider(camera: camera, isExpanded: $isZoomSliderExpanded, showLabel: false, closeTimer: $zoomCloseTimer)
                     .frame(width: width)
@@ -1041,6 +1170,20 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 viewFinderTop: viewFinderTop,
                 viewFinderHeight: viewFinderHeight
             )
+
+            // The manual controls panel, docked over the
+            // viewfinder's lower edge while open.
+            if showManualPanel {
+                ManualControlsPanel(camera: camera) {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        showManualPanel = false
+                    }
+                }
+                .frame(width: width)
+                .position(x: width / 2, y: viewFinderTop + viewFinderHeight - 92)
+                .zIndex(4)
+                .transition(.opacity)
+            }
 
             topToolbar(
                 width: width,
