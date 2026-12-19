@@ -2131,35 +2131,52 @@ fragment float4 sheenFragment(SheenOut in [[stage_in]],
     constexpr sampler s(mag_filter::linear, min_filter::linear);
     float3 base = photo.sample(s, in.uv).rgb;
 
-    // One potential glint per paper-grain cell. Each grain
-    // has a fixed random facet orientation and a heavily
-    // skewed strength (pow 5: most grains never fire, a few
-    // fire bright). A grain catches the light only when the
-    // gyro-driven light direction sweeps across its facet,
-    // so tilting the phone makes individual grains twinkle
-    // on and off - a matte print under a lamp. The glint's
-    // colour is the photo's own colour beneath it, lifted.
+    // Discrete microfacet glints, after the real physics
+    // (Jakob et al.'s stochastic microfacet work): the
+    // print's surface is a field of microscopic facets, and
+    // a facet throws light into your eye only when its
+    // normal bisects the light and view directions - the
+    // half-vector condition. Tilting sweeps that condition
+    // across the field, so individual grains arc up to one
+    // peak and back down. Most cells can never glint at
+    // all (the gate), and the lobe is a smooth Gaussian, so
+    // the field reads as sparse, soft twinkles - not a star
+    // field blinking.
     float2 p = in.uv * u.viewSize;
     float2 cellCoord = p / u.cellSize;
     float2 cell = floor(cellCoord);
     float2 f = fract(cellCoord);
     float rFacet = sheenHash(cell, 1.0);
     float rStrength = sheenHash(cell, 2.0);
+    float rGate = sheenHash(cell, 5.0);
+    float rWidth = sheenHash(cell, 6.0);
     float2 centre = float2(sheenHash(cell, 3.0), sheenHash(cell, 4.0)) * 0.7 + 0.15;
     float d = length((f - centre) * u.cellSize);
-    float dotShape = smoothstep(1.15, 0.25, d);
+    float dotShape = smoothstep(0.95, 0.2, d);
     float ang = rFacet * 6.2831853;
     float2 facet = float2(cos(ang), sin(ang));
     float align = max(dot(facet, u.light), 0.0);
-    float glint = pow(align, 18.0) * pow(rStrength, 5.0) * dotShape;
+    float lobeWidth = 0.085 * (0.7 + 0.6 * rWidth);
+    float lobe = exp(-pow((1.0 - align) / lobeWidth, 2.0));
+    float eligible = step(0.93, rGate);
+    float glint = lobe * pow(rStrength, 3.0) * eligible * dotShape;
 
     // The broad matte wash: a whisper of light leaning in
     // from wherever the light is coming from.
     float wash = pow(0.5 + 0.5 * dot(in.uv - 0.5, u.light), 3.0) * 0.045;
 
-    float ga = clamp(glint * 1.7, 0.0, 1.0) * u.intensity;
+    float ga = clamp(glint * 1.0, 0.0, 1.0) * u.intensity;
     float wa = wash * u.intensity;
-    float3 glintColor = base * 1.7 + float3(0.28);
+    // A glint is a SURFACE reflection - the coating's, not
+    // the dyes' - so its colour is the light's, only
+    // lightly tinted by the image beneath, and its absolute
+    // brightness is roughly constant across the photo. That
+    // is why real print sparkle reads strongest over the
+    // dark tones and disappears into the highlights: the
+    // contrast does it, not the glint. (V1 multiplied the
+    // photo colour up, which inverted this - brightest
+    // where the photo was already bright.)
+    float3 glintColor = mix(base * 1.15, float3(1.0, 0.985, 0.96), 0.8);
     // Premultiplied output (blend: one / one-minus-source-alpha).
     float3 premul = glintColor * ga + float3(1.0) * wa;
     return float4(premul, clamp(ga + wa, 0.0, 1.0));
