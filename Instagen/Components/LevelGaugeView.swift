@@ -22,6 +22,13 @@ struct LevelGaugeView: View {
     /// same angle the camera screen applies to its controls.
     var rotationAngle: Angle
 
+    /// Explicit internal init: the private stored
+    /// properties below would otherwise make the
+    /// memberwise initializer private too.
+    init(rotationAngle: Angle) {
+        self.rotationAngle = rotationAngle
+    }
+
     private var motion = SharedMotionService.shared
 
     /// 0.25 at rest, 0.5 for the aligned moment, then 0

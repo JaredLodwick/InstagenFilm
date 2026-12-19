@@ -1208,16 +1208,31 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
         var maxExposureBias: Float
     }
 
+    /// The exposure-duration range the active format
+    /// supports. Format exposes no exposure range of its
+    /// own; the bounds are its frame-rate range - the
+    /// fastest frame duration is the shortest exposure,
+    /// the slowest frame duration the longest.
+    private static func exposureDurationRange(for format: AVCaptureDevice.Format) -> CMTimeRange {
+        guard let frameRange = format.videoSupportedFrameRateRanges.first else {
+            return CMTimeRange(start: CMTime(value: 1, timescale: 1000),
+                               end: CMTime(value: 1, timescale: 3))
+        }
+        return CMTimeRange(start: frameRange.minFrameDuration,
+                           end: frameRange.maxFrameDuration)
+    }
+
     func manualControlState() -> ManualControlState? {
         guard let device = currentVideoDeviceInput?.device else { return nil }
         let format = device.activeFormat
+        let durationRange = Self.exposureDurationRange(for: format)
         return ManualControlState(
             iso: device.iso,
             exposureSeconds: device.exposureDuration.seconds,
             minISO: format.minISO,
             maxISO: format.maxISO,
-            minExposureSeconds: format.exposureDurationRange.start.seconds,
-            maxExposureSeconds: format.exposureDurationRange.end.seconds,
+            minExposureSeconds: durationRange.start.seconds,
+            maxExposureSeconds: durationRange.end.seconds,
             lensPosition: device.lensPosition,
             exposureBias: device.exposureTargetBias,
             minExposureBias: device.minExposureTargetBias,
@@ -1235,8 +1250,9 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
             guard let device = self?.currentVideoDeviceInput?.device else { return }
             let format = device.activeFormat
             let clampedISO = min(max(iso, format.minISO), format.maxISO)
-            let clampedSeconds = min(max(seconds, format.exposureDurationRange.start.seconds),
-                                     format.exposureDurationRange.end.seconds)
+            let durationRange = Self.exposureDurationRange(for: format)
+            let clampedSeconds = min(max(seconds, durationRange.start.seconds),
+                                     durationRange.end.seconds)
             do {
                 try device.lockForConfiguration()
                 device.setExposureModeCustom(
@@ -1389,7 +1405,7 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
             guard let device = self?.currentVideoDeviceInput?.device else { return }
             do {
                 try device.lockForConfiguration()
-                device.setFocusModeLocked(withLensPosition: min(max(lensPosition, 0), 1),
+                device.setFocusModeLocked(lensPosition: min(max(lensPosition, 0), 1),
                                           completionHandler: nil)
                 device.unlockForConfiguration()
             } catch { }
@@ -1417,7 +1433,7 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
         sessionQueue.async { [weak self] in
             guard let device = self?.currentVideoDeviceInput?.device,
                   device.isWhiteBalanceModeSupported(.locked) else { return }
-            let values = AVCaptureDevice.TemperatureAndTintValues(temperature: kelvin, tint: 0)
+            let values = AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(temperature: kelvin, tint: 0)
             var gains = device.deviceWhiteBalanceGains(for: values)
             let maxGain = device.maxWhiteBalanceGain
             gains.redGain = min(max(gains.redGain, 1), maxGain)

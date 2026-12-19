@@ -627,7 +627,6 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         }
     }
 
-    @ViewBuilder
     /// Show the focus reticle; a plain tap's reticle fades
     /// after a moment, a lock's stays until it is released.
     private func showReticle(at point: CGPoint, locked: Bool) {
