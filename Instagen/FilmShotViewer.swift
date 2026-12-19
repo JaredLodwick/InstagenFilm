@@ -622,6 +622,23 @@ private struct FilmShotPage: View {
         // In DETAILS the header rides the scroll up and out.
         let follow = mode == .details
             ? -min(detailsScrollOffset, headerHeight(in: size)) : 0
+        // The page runs short of the window's bottom edge (its
+        // height is the hero flight's geometry - load-bearing,
+        // do not "fix" it here). The stage's zoomed image view
+        // spills into that strip because nothing clips it, but
+        // the grain cloud's Metal layer is bound to its own
+        // frame, so the dive stopped dead at the page's edge
+        // and the flat print showed beneath it (Jared's QA
+        // recording, 2026-12-19: a hard seam ~75 pt above the
+        // screen's bottom, exactly at the page's edge - the
+        // magnification pill's 26 pt padding measures from it).
+        // The cloud alone extends to the window's bottom edge;
+        // its camera keeps the stage's viewport (viewportSize),
+        // so the framing stays locked 1:1. The extension fades
+        // out across the details morph, where the stage is a
+        // header and there is no strip to cover.
+        let cloudBleed = max(0, UIScreen.main.bounds.height - size.height)
+            * (1 - modeProgress)
         ZStack(alignment: .bottom) {
             FilmStageView(url: displayURL(for: shot),
                           placeholder: heroImage,
@@ -656,8 +673,12 @@ private struct FilmShotPage: View {
                 // stage keeps every gesture throughout.
                 GrainCloudEmbeddedView(model: cloudModel,
                                        focusFraction: stageFocus,
-                                       magnification: stageMagnification)
-                    .frame(width: size.width, height: stageHeight(in: size))
+                                       magnification: stageMagnification,
+                                       viewportSize: CGSize(width: size.width,
+                                                            height: stageHeight(in: size)))
+                    .frame(width: size.width,
+                           height: stageHeight(in: size) + cloudBleed)
+                    .offset(y: cloudBleed)
                     .opacity(cloudOpacity)
                     .allowsHitTesting(false)
             }

@@ -349,6 +349,15 @@ struct GrainCloudEmbeddedView: UIViewRepresentable {
     let model: GrainCloudModel
     let focusFraction: CGPoint
     let magnification: Double
+    /// The stage's viewport size. The view's own frame can be
+    /// TALLER than the stage's (the page extends it to the
+    /// window's bottom edge - see stageBox in FilmShotViewer),
+    /// but the camera must stay the stage's: fit scale, focus
+    /// and the visible region are all computed against this
+    /// size, and the projection shifts by the centre offset
+    /// between the two frames, so the framing stays locked
+    /// 1:1 with the stage's print at every height.
+    let viewportSize: CGSize
 
     func makeCoordinator() -> GrainCloudCoordinator { GrainCloudCoordinator() }
 
@@ -356,11 +365,13 @@ struct GrainCloudEmbeddedView: UIViewRepresentable {
         let view = MTKView()
         view.backgroundColor = .black
         view.isUserInteractionEnabled = false
-        context.coordinator.attachEmbedded(to: view, model: model)
+        context.coordinator.attachEmbedded(to: view, model: model,
+                                           viewportSize: viewportSize)
         return view
     }
 
     func updateUIView(_ view: MTKView, context: Context) {
+        context.coordinator.setViewportSize(viewportSize)
         context.coordinator.driveCamera(focusFraction: focusFraction,
                                          magnification: magnification)
     }
@@ -461,6 +472,36 @@ final class GrainCloudCoordinator: NSObject, UIGestureRecognizerDelegate {
     private var focusX: Double = 0
     private var focusY: Double = 0
     private var magnification: Double = 1
+
+    /// Embedded mode only: the host stage's viewport size, when
+    /// it differs from this view's own bounds. The embedded view
+    /// is extended past the page's bottom edge to the window's
+    /// (the Metal layer cannot spill the way the stage's image
+    /// view does - device QA, 2026-12-19), but its camera is
+    /// the stage's: fit scale, focus clamping and the visible
+    /// region all measure against this size, and pushUniforms
+    /// shifts the projection by the centre offset between the
+    /// two frames. Nil in the standalone cloud, where the view
+    /// IS the viewport and everything below reduces to the
+    /// view's own bounds.
+    private var embeddedViewportSize: CGSize?
+
+    /// The size the camera maths measures against: the host
+    /// stage's viewport when embedded, the view's own bounds
+    /// otherwise.
+    private var cameraViewportSize: CGSize {
+        embeddedViewportSize ?? view?.bounds.size ?? .zero
+    }
+
+    /// The host's viewport size, updated as the stage's height
+    /// morphs (fixed <-> details). A change moves the
+    /// projection's centre offset, so the uniforms go out again
+    /// even when the camera itself has not moved.
+    func setViewportSize(_ size: CGSize) {
+        guard embeddedViewportSize != size else { return }
+        embeddedViewportSize = size
+        pushUniforms()
+    }
 
     // Gesture bookkeeping.
     private var pinchStartMagnification: Double = 1
@@ -588,9 +629,11 @@ final class GrainCloudCoordinator: NSObject, UIGestureRecognizerDelegate {
     /// Embedded attach: the same renderer and print texture as
     /// the full-screen cloud, but no gesture recognizers - the
     /// host owns the camera and drives it via driveCamera.
-    func attachEmbedded(to view: MTKView, model: GrainCloudModel) {
+    func attachEmbedded(to view: MTKView, model: GrainCloudModel,
+                        viewportSize: CGSize) {
         self.view = view
         self.model = model
+        embeddedViewportSize = viewportSize
         focusX = Double(model.sampler.imageWidth) / 2
         focusY = Double(model.sampler.imageHeight) / 2
 
@@ -630,10 +673,11 @@ final class GrainCloudCoordinator: NSObject, UIGestureRecognizerDelegate {
     // MARK: Camera maths
 
     private var fitScale: Double {
-        guard let view, let model,
-              view.bounds.width > 0, view.bounds.height > 0 else { return 1 }
-        return min(Double(view.bounds.width) / Double(model.sampler.imageWidth),
-                   Double(view.bounds.height) / Double(model.sampler.imageHeight))
+        guard let model else { return 1 }
+        let vp = cameraViewportSize
+        guard vp.width > 0, vp.height > 0 else { return 1 }
+        return min(Double(vp.width) / Double(model.sampler.imageWidth),
+                   Double(vp.height) / Double(model.sampler.imageHeight))
     }
 
     /// View points per print pixel at the slab's front plane.
@@ -644,9 +688,10 @@ final class GrainCloudCoordinator: NSObject, UIGestureRecognizerDelegate {
     }
 
     private func clampFocus() {
-        guard let view, let model else { return }
-        let marginX = Double(view.bounds.width) / scale * 0.6
-        let marginY = Double(view.bounds.height) / scale * 0.6
+        guard let model else { return }
+        let vp = cameraViewportSize
+        let marginX = Double(vp.width) / scale * 0.6
+        let marginY = Double(vp.height) / scale * 0.6
         focusX = min(max(focusX, -marginX), Double(model.sampler.imageWidth) + marginX)
         focusY = min(max(focusY, -marginY), Double(model.sampler.imageHeight) + marginY)
     }
@@ -805,6 +850,13 @@ final class GrainCloudCoordinator: NSObject, UIGestureRecognizerDelegate {
         var uniforms = GrainUniforms()
         uniforms.focus = SIMD2(Float(focusX), Float(focusY))
         uniforms.viewSize = SIMD2(Float(bounds.width), Float(bounds.height))
+        // Embedded in a view taller than the stage's viewport,
+        // the projection shifts so the stage's centre - not the
+        // view's own centre - is where the focus lands (see
+        // viewportOffsetY in the shader). Zero whenever the view
+        // IS the viewport, which includes the standalone cloud.
+        uniforms.viewportOffsetY =
+            Float((bounds.height - cameraViewportSize.height) / 2)
         uniforms.imageSize = SIMD2(Float(model.sampler.imageWidth), Float(model.sampler.imageHeight))
         uniforms.scale = Float(s)
         // The slab's screen depth: 30 points at fit, growing with
@@ -994,10 +1046,11 @@ final class GrainCloudCoordinator: NSObject, UIGestureRecognizerDelegate {
     /// budget — the representation fraction absorbs it, and the
     /// print stays underneath until coverage is real.
     private func visibleImageRect() -> CGRect {
-        guard let view else { return .zero }
+        let vp = cameraViewportSize
+        guard vp.width > 0, vp.height > 0 else { return .zero }
         let s = scale
-        let width = Double(view.bounds.width) / s
-        let height = Double(view.bounds.height) / s
+        let width = Double(vp.width) / s
+        let height = Double(vp.height) / s
         let rect = CGRect(x: focusX - width / 2, y: focusY - height / 2,
                           width: width, height: height)
         // The margin also covers the tilted slab: at full
@@ -1320,6 +1373,10 @@ private struct GrainUniforms {
     var layerAlpha: SIMD3<Float> = SIMD3(0.55, 0.55, 0.55)
     var latentAlpha: Float = 0.16
     var thinFraction: Float = 1
+    // Embedded mode only: the stage viewport's centre offset
+    // inside a taller view, in points (0 = the view IS the
+    // viewport). Appended at the end; the Metal struct matches.
+    var viewportOffsetY: Float = 0
 }
 
 /// Must match the Metal struct in grainShaderSource field for field.
@@ -1540,6 +1597,7 @@ struct GrainUniforms {
     float3 layerAlpha;
     float latentAlpha;
     float thinFraction;
+    float viewportOffsetY;
 };
 
 struct GrainInstance {
@@ -1600,6 +1658,13 @@ static float4 projectPoint(float3 imagePoint, constant GrainUniforms &u) {
                   view.y,
                   -view.x * sy + view.z * cy);
     view.z += pivotZ;
+    // Embedded viewport offset: applied in camera space, after
+    // the tilt rotations, so the whole scene shifts by exactly
+    // this many points at the front plane - the stage's centre
+    // stays the screen centre of the framing even though the
+    // view's own centre sits lower. Zero in the standalone
+    // cloud and whenever the view is the stage's viewport.
+    view.y += u.viewportOffsetY;
     view.z -= u.camDist;
     float fovY = 2.0 * atan((u.viewSize.y * 0.5) / u.camDist);
     float4x4 proj = perspectiveMatrix(fovY, u.viewSize.x / max(u.viewSize.y, 1.0),
