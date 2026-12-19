@@ -810,15 +810,16 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                         .foregroundStyle(.primary)
                 }
                 .accessibilityLabel(printPreviewEnabled ? "Print preview on" : "Print preview off")
-                // Zoom: the stack's bottom button; opens the
-                // zoom slider.
+                // Zoom: the stack's bottom button; cycles
+                // the available lenses (the footer's old
+                // zoom pill - which also opened the
+                // continuous slider - was removed at Jared's
+                // direction, 2026-12-19).
                 GlassCircleButton(size: 44) {
                     let generator = UIImpactFeedbackGenerator(style: .medium)
                     generator.prepare()
                     generator.impactOccurred()
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) {
-                        isZoomSliderExpanded.toggle()
-                    }
+                    camera.cycleLens()
                 } label: {
                     Text(zoomLabel)
                         .font(.system(size: 13, weight: .bold))

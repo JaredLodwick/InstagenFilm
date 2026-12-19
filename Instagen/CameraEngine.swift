@@ -437,6 +437,18 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
         let enableSmartHDR = UserDefaults.standard.object(forKey: "settings.enableSmartHDR") as? Bool ?? true
         settings.photoQualityPrioritization = isBayer ? .speed : (enableSmartHDR ? .quality : .balanced)
 
+        // Manual exposure must be the capture's exposure.
+        // With auto still-image stabilization left on, the
+        // photo pipeline can substitute its own stabilized
+        // composite for the dialled exposure - the
+        // viewfinder honours the custom duration while the
+        // photo comes out as if shot fast (Jared's 1-second
+        // test, 2026-12-19: tack-sharp). In custom exposure
+        // mode, the dialled settings rule.
+        if let device, device.exposureMode == .custom {
+            settings.isAutoStillImageStabilizationEnabled = false
+        }
+
         // Capture-path instrumentation (2026-12-16): this one line
         // states the full settings side of the capture - active lens,
         // HDR toggle, the quality prioritization actually applied, the
@@ -451,7 +463,14 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
         case .speed: qualityDescription = "speed"
         @unknown default: qualityDescription = "unknown(\(settings.photoQualityPrioritization.rawValue))"
         }
-        let captureDiagnostics = "capture: device=\(Self.lensName(for: device)) smartHDR=\(enableSmartHDR ? "on" : "off") quality=\(qualityDescription) rawFormat=\(Self.describeRawPixelFormat(rawFormat)) rawOffered=\(rawOfferedDescription)"
+        // The device's exposure state at capture, carried
+        // into the shot's diagnostics: settles "did the
+        // capture honour the manual exposure" from the
+        // share package alone (2026-12-19).
+        let exposureDescription = device.map {
+            "expMode=\($0.exposureMode.rawValue) expDur=\(String(format: "%.4f", $0.exposureDuration.seconds))s iso=\(Int($0.iso))"
+        } ?? "expMode=?"
+        let captureDiagnostics = "capture: device=\(Self.lensName(for: device)) smartHDR=\(enableSmartHDR ? "on" : "off") quality=\(qualityDescription) \(exposureDescription) rawFormat=\(Self.describeRawPixelFormat(rawFormat)) rawOffered=\(rawOfferedDescription)"
         AppLogger.shared.log(.info, "Camera", captureDiagnostics)
 
         if #available(iOS 16.0, *) {
