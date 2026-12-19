@@ -13,22 +13,22 @@
 
 import SwiftUI
 
+/// One manual system, one panel: each of the viewfinder
+/// stack's manual buttons opens the panel showing only its
+/// own section (Jared, 2026-12-19 - the single M button
+/// with three tabs became three buttons).
+enum ManualPanelSection {
+    case exposure, focus, whiteBalance
+}
+
 struct ManualControlsPanel<C: CameraCoordinating & ObservableObject>: View {
     @ObservedObject var camera: C
+    var section: ManualPanelSection
     var onClose: () -> Void
 
-    private enum Tab {
-        case exposure, focus, whiteBalance
-    }
-
-    @State private var tab: Tab = .exposure
-
     var body: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 8) {
-                tabButton(.exposure, "EXP")
-                tabButton(.focus, "FOCUS")
-                tabButton(.whiteBalance, "WB")
+        VStack(spacing: 8) {
+            HStack {
                 Spacer()
                 Button(action: onClose) {
                     Image(systemName: "xmark")
@@ -39,7 +39,7 @@ struct ManualControlsPanel<C: CameraCoordinating & ObservableObject>: View {
                 .accessibilityLabel("Close manual controls")
             }
 
-            switch tab {
+            switch section {
             case .exposure: exposureSection
             case .focus: focusSection
             case .whiteBalance: whiteBalanceSection
@@ -169,20 +169,6 @@ struct ManualControlsPanel<C: CameraCoordinating & ObservableObject>: View {
     }
 
     // MARK: Pieces
-
-    private func tabButton(_ t: Tab, _ title: String) -> some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.18)) { tab = t }
-        } label: {
-            Text(title)
-                .font(.system(size: 11, weight: .bold))
-                .tracking(1)
-                .foregroundStyle(tab == t ? .black : .white.opacity(0.75))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(tab == t ? Color.white : Color.white.opacity(0.12), in: Capsule())
-        }
-    }
 
     private func modeToggle(isManual: Bool, action: @escaping (Bool) -> Void) -> some View {
         HStack(spacing: 4) {

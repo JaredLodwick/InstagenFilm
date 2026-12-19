@@ -296,7 +296,9 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
 
     /// Manual controls panel visibility (the "M" button in
     /// the preview controls row).
-    @State private var showManualPanel = false
+    /// Which manual section's panel is open, if any - one
+    /// per stack button (exposure / focus / white balance).
+    @State private var manualSection: ManualPanelSection? = nil
 
     /// The tap-to-focus reticle, in the viewfinder stack's
     /// own coordinates: where it sits, whether it is a lock
@@ -532,6 +534,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             // A camera switch resets the device to auto
             // everything; the manual state follows it.
             camera.resetManualControls()
+            manualSection = nil
             reticlePoint = nil
             reticleLocked = false
         }
@@ -666,28 +669,48 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             .animation(styleMenuAnimation, value: styleMenuProgress)
     }
 
+    /// The zoom stack button's label: the current zoom
+    /// factor (1.0x, 2.5x, 24x).
+    private var zoomLabel: String {
+        let z = camera.currentZoomLevel
+        return z >= 10 ? "\(Int(z.rounded()))x" : String(format: "%.1fx", z)
+    }
+
     // MARK: - Print preview controls
 
     /// Print preview controls: the row inside the viewfinder on
-    /// the zoom control's row - just the print-preview toggle
-    /// itself (the GRAIN capsule that sat beside it was removed
-    /// Dec 16, 2026; preview grain is always on). This
-    /// row carried the Lab Controls chips and slider cards until
-    /// Dec 16, 2026, when they were retired: the stocks are
-    /// dialed in, so the viewfinder stays clean and captures
-    /// develop the pure loaded stock. (Per-shot Lab Controls
-    /// remain in the roll's shot detail.) The row hides while
-    /// the zoom slider is expanded (they share the band). Built
-    /// like topToolbar (a full-screen flow container) - a bare
+    /// the viewfinder's tool stack (Jared, 2026-12-19): a
+    /// vertical stack of buttons in the viewfinder's
+    /// bottom-left corner - flash on top, then histogram,
+    /// the three manual systems as their own buttons
+    /// (exposure, focus, white balance), grid, print
+    /// preview, and zoom at the bottom. The stack's frame
+    /// is the viewfinder's own extent, aligned
+    /// bottom-leading with 12pt insets, so the buttons
+    /// live inside the viewfinder container and follow it
+    /// if its size or aspect ever changes. The stack hides
+    /// while the zoom slider is expanded. Built like
+    /// topToolbar (a full-screen flow container) - a bare
     /// .position()-ed Button in the content ZStack rendered fine
     /// but never received taps; the preview's tap-to-focus won
     /// them (first on-device test, 2026-12-15).
     @ViewBuilder
     private func previewControlsOverlay(width: CGFloat, height: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat) -> some View {
         VStack(spacing: 8) {
-            Spacer(minLength: 0)
-            HStack(spacing: 8) {
-                Spacer()
+                // Flash: tap cycles the flash modes (moved
+                // here from the top toolbar, 2026-12-19).
+                GlassCircleButton(size: 44) {
+                    let generator = UIImpactFeedbackGenerator(style: .medium)
+                    generator.prepare()
+                    generator.impactOccurred()
+                    camera.toggleFlashMode()
+                } label: {
+                    Image(systemName: camera.flashIcon)
+                        .symbolRenderingMode(.hierarchical)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.primary)
+                }
+                .accessibilityLabel("Flash")
                 // Live histogram toggle: the feed's RGB
                 // distribution in the viewfinder's top-left.
                 GlassCircleButton(size: 44) {
@@ -703,23 +726,58 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                         .opacity(liveHistogram ? 1 : 0.5)
                 }
                 .accessibilityLabel(liveHistogram ? "Live histogram on" : "Live histogram off")
-                // Manual controls: opens the manual panel
-                // (exposure, focus, white balance). Lit while
-                // the panel is open or any system is manual.
+                // Manual exposure: opens the panel on the
+                // exposure section. Lit while exposure is
+                // manual or its section is open.
                 GlassCircleButton(size: 44) {
                     let generator = UIImpactFeedbackGenerator(style: .medium)
                     generator.prepare()
                     generator.impactOccurred()
                     withAnimation(.easeInOut(duration: 0.25)) {
-                        showManualPanel.toggle()
+                        manualSection = manualSection == .exposure ? nil : .exposure
                     }
                 } label: {
-                    Text("M")
-                        .font(.system(size: 16, weight: .bold))
+                    Image(systemName: "camera.aperture")
+                        .symbolRenderingMode(.hierarchical)
+                        .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(.primary)
-                        .opacity(showManualPanel || camera.manualExposureEnabled || camera.manualFocusEnabled || camera.manualWBEnabled ? 1 : 0.5)
+                        .opacity(camera.manualExposureEnabled || manualSection == .exposure ? 1 : 0.5)
                 }
-                .accessibilityLabel("Manual controls")
+                .accessibilityLabel("Exposure controls")
+                // Manual focus: opens the panel on the focus
+                // section.
+                GlassCircleButton(size: 44) {
+                    let generator = UIImpactFeedbackGenerator(style: .medium)
+                    generator.prepare()
+                    generator.impactOccurred()
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        manualSection = manualSection == .focus ? nil : .focus
+                    }
+                } label: {
+                    Image(systemName: "focus")
+                        .symbolRenderingMode(.hierarchical)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .opacity(camera.manualFocusEnabled || manualSection == .focus ? 1 : 0.5)
+                }
+                .accessibilityLabel("Focus controls")
+                // Manual white balance: opens the panel on
+                // the white balance section.
+                GlassCircleButton(size: 44) {
+                    let generator = UIImpactFeedbackGenerator(style: .medium)
+                    generator.prepare()
+                    generator.impactOccurred()
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        manualSection = manualSection == .whiteBalance ? nil : .whiteBalance
+                    }
+                } label: {
+                    Image(systemName: "thermometer.sun")
+                        .symbolRenderingMode(.hierarchical)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .opacity(camera.manualWBEnabled || manualSection == .whiteBalance ? 1 : 0.5)
+                }
+                .accessibilityLabel("White balance controls")
                 // Capture grid: cycles off -> rule of thirds ->
                 // golden ratio. Dimmed while off, like a mode
                 // that is asleep.
@@ -752,14 +810,25 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                         .foregroundStyle(.primary)
                 }
                 .accessibilityLabel(printPreviewEnabled ? "Print preview on" : "Print preview off")
-            }
-            .padding(.horizontal, 12)
-            .frame(height: 44)
+                // Zoom: the stack's bottom button; opens the
+                // zoom slider.
+                GlassCircleButton(size: 44) {
+                    let generator = UIImpactFeedbackGenerator(style: .medium)
+                    generator.prepare()
+                    generator.impactOccurred()
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) {
+                        isZoomSliderExpanded.toggle()
+                    }
+                } label: {
+                    Text(zoomLabel)
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.primary)
+                }
+                .accessibilityLabel("Zoom")
         }
-        // Bottom edge lands 4pt below the viewfinder's bottom,
-        // centering the 44pt row on the line 18pt above it - the
-        // same anchor the zoom slider uses.
-        .frame(width: width, height: viewFinderTop + viewFinderHeight + 4)
+        .padding(.leading, 12)
+        .padding(.bottom, 12)
+        .frame(width: width, height: viewFinderTop + viewFinderHeight, alignment: .bottomLeading)
         .frame(width: width, height: height, alignment: .top)
         .opacity(camera.isRecordingVideo || isZoomSliderExpanded ? 0 : 1)
         .allowsHitTesting(!camera.isRecordingVideo && !isZoomSliderExpanded)
@@ -776,24 +845,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     private func topToolbar(width: CGFloat, height: CGFloat, headerHeight: CGFloat, slideUpDistance: CGFloat, viewFinderTop: CGFloat = 62) -> some View {
         ZStack(alignment: .top) {
             HStack(alignment: .top) {
-                // Flash button - tap to cycle between flash modes
-                GlassCircleButton(size: 44) {
-                    let generator = UIImpactFeedbackGenerator(style: .medium)
-                    generator.prepare()
-                    generator.impactOccurred()
-                    camera.toggleFlashMode()
-                } label: {
-                    Image(systemName: camera.flashIcon)
-                        .symbolRenderingMode(.hierarchical)
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .rotationEffect(rotationAngle)
-                        .animation(.easeInOut, value: rotationAngle)
-                }
-                .opacity(camera.isRecordingVideo ? 0 : 1)
-                .disabled(camera.isRecordingVideo)
-                .animation(.easeInOut(duration: 0.2), value: camera.isRecordingVideo)
-
+                // (The flash button moved into the viewfinder
+                // tool stack, 2026-12-19.)
                 Spacer()
 
                 // Status pill: recording timer while filming, transient
@@ -1172,14 +1225,17 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
 
             // The manual controls panel, docked over the
             // viewfinder's lower edge while open.
-            if showManualPanel {
-                ManualControlsPanel(camera: camera) {
+            // The open manual section's panel, docked over
+            // the viewfinder's lower edge and shifted right
+            // of the tool stack so it never hides under it.
+            if let section = manualSection {
+                ManualControlsPanel(camera: camera, section: section) {
                     withAnimation(.easeInOut(duration: 0.25)) {
-                        showManualPanel = false
+                        manualSection = nil
                     }
                 }
-                .frame(width: width)
-                .position(x: width / 2, y: viewFinderTop + viewFinderHeight - 92)
+                .frame(width: width - 68)
+                .position(x: 68 + (width - 68) / 2, y: viewFinderTop + viewFinderHeight - 92)
                 .zIndex(4)
                 .transition(.opacity)
             }
