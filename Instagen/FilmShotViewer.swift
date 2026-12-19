@@ -138,6 +138,18 @@
 //  scroll indicator (the tall bar Jared saw while
 //  zooming).
 //
+//  Round 9 (same evening, Jared's video + direction to use
+//  the standard components): paging while zoomed survived
+//  rounds 7 and 8, so the lock moves to where this is
+//  conventionally owned - the zoom view itself. PagerLock
+//  is deleted; the stage's coordinator now owns the
+//  pager's isScrollEnabled outright (locked while zoomed
+//  or while its page is inert, released on dismantle),
+//  and it finds the pager by fingerprint instead of by
+//  first match: the ancestor scroll view with paging
+//  enabled. Every lock change is logged, so the console
+//  shows the receipt.
+//
 
 import SwiftUI
 import UIKit
@@ -555,10 +567,6 @@ private struct FilmShotPage: View {
                 }
             }
             .background(Color.black.opacity(heroFlying ? Double(heroProgress) : 1))
-            .background(PagerLock(locked: mode == .details
-                                       || stageMagnification > 1.05
-                                       || dragTranslation != .zero,
-                                  active: isSelected))
         }
     }
 
@@ -606,7 +614,8 @@ private struct FilmShotPage: View {
                               stageMagnification = mag
                               stageFocus = focus
                           },
-                          maxMagnification: cloudModel != nil ? 3000 : 0)
+                          maxMagnification: cloudModel != nil ? 3000 : 0,
+                          isSelectedPage: isSelected)
                 .frame(width: size.width, height: stageHeight(in: size))
                 // Never fade the stage out from under the
                 // cloud: at alpha <= 0.01 UIKit hit testing
@@ -1357,39 +1366,6 @@ private struct FilmShotPage: View {
     }
 }
 
-// MARK: - Pager lock
-
-/// Locks the TabView pager while the selected page is in
-/// DETAILS, zoomed into the stage, or mid page-drag: in all
-/// three states a horizontal swipe belongs to the page, not
-/// the pager. This is the lock's ONLY owner - it rewrites
-/// the pager's isScrollEnabled on every render, so anything
-/// else writing that flag (the stage tried, round 7) is
-/// undone within a frame. Only the selected page acts;
-/// neighbours render it inert so they can never unlock what
-/// it locked.
-private struct PagerLock: UIViewRepresentable {
-    let locked: Bool
-    let active: Bool
-
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        view.isUserInteractionEnabled = false
-        return view
-    }
-
-    func updateUIView(_ uiView: UIView, context: Context) {
-        guard active else { return }
-        var current = uiView.superview
-        while let view = current {
-            if let scroll = view as? UIScrollView {
-                scroll.isScrollEnabled = !locked
-                return
-            }
-            current = view.superview
-        }
-    }
-}
 
 // MARK: - Stage
 
@@ -1433,6 +1409,10 @@ struct FilmStageView: UIViewRepresentable {
     /// when the host has somewhere deeper to go (the grain
     /// cloud's x3000). Zero keeps the print's own cap.
     var maxMagnification: Double = 0
+    /// Whether this stage's page is the pager's selected
+    /// page. Only the selected page's stage may write the
+    /// pager's scroll state; neighbours stay out of it.
+    var isSelectedPage: Bool = true
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -1476,6 +1456,10 @@ struct FilmStageView: UIViewRepresentable {
         coordinator.doubleTapGesture = doubleTap
 
         return view
+    }
+
+    static func dismantleUIView(_ uiView: StageContainerView, coordinator: Coordinator) {
+        coordinator.releasePagerLock()
     }
 
     func updateUIView(_ uiView: StageContainerView, context: Context) {
@@ -1605,6 +1589,7 @@ struct FilmStageView: UIViewRepresentable {
             panGesture?.isEnabled = enabled
             pinchGesture?.isEnabled = enabled
             doubleTapGesture?.isEnabled = enabled
+            applyPagerLock()
         }
 
         func layout() {
@@ -1678,11 +1663,7 @@ struct FilmStageView: UIViewRepresentable {
                                        y: centroid.y - v.y * clamped)
             clampCenter(animated: false)
             reportZoom()
-            // The pager lock for the zoomed state belongs to
-            // the page's PagerLock (it owns the flag; anything
-            // written here would be overwritten on the next
-            // render). Reporting the camera above is what
-            // drives it.
+            applyPagerLock()
         }
 
         private func clampCenter(animated: Bool) {
@@ -1723,6 +1704,7 @@ struct FilmStageView: UIViewRepresentable {
                 imageView.center = mid
             }
             reportZoom()
+            applyPagerLock()
         }
 
         // MARK: Pager lock
@@ -1738,16 +1720,57 @@ struct FilmStageView: UIViewRepresentable {
             pagerScrollView?.isScrollEnabled = true
         }
 
-        /// The first scroll view above the stage is the TabView's
-        /// pager (the details scroll is a sibling subtree, never
-        /// an ancestor) - the original's findTabViewScrollView.
+        /// The pager's scroll view, found by fingerprint: the
+        /// ancestor scroll view with paging enabled. (First
+        /// match by type alone is how the old PagerLock could
+        /// spend its writes on the wrong scroll view; the
+        /// details scroll is a sibling subtree, never an
+        /// ancestor, and nothing else above the stage pages.)
         private func findPagerScrollView() -> UIScrollView? {
             var current = container?.superview
             while let view = current {
-                if let scroll = view as? UIScrollView { return scroll }
+                if let scroll = view as? UIScrollView, scroll.isPagingEnabled {
+                    return scroll
+                }
                 current = view.superview
             }
             return nil
+        }
+
+        /// Whether this coordinator currently holds the pager
+        /// lock (the zoom/inert state below), tracked so the
+        /// flag is written on changes only - and logged, so a
+        /// test's console shows the lock engaging.
+        private var pagerLocked = false
+
+        /// The stage owns the pager's scroll state while its
+        /// page is selected: locked whenever the stage is
+        /// zoomed (a horizontal drag then pans the image,
+        /// never turns the page) or inert (DETAILS, hero
+        /// flight), unlocked at fit. This is the lock's only
+        /// owner since round 9 - the SwiftUI-side PagerLock
+        /// that used to rewrite the flag on every render is
+        /// gone. (The vertical-drag lock below predates this
+        /// and stays: it is transient within a drag, at fit,
+        /// where this state is unlocked anyway.)
+        private func applyPagerLock() {
+            guard parent.isSelectedPage else { return }
+            let want = isZoomed || !interactionEnabled
+            guard want != pagerLocked else { return }
+            pagerLocked = want
+            if pagerScrollView == nil {
+                pagerScrollView = findPagerScrollView()
+            }
+            pagerScrollView?.isScrollEnabled = !want
+            AppLogger.shared.log(.info, "Pager",
+                "locked=\(want) zoomed=\(isZoomed) interaction=\(interactionEnabled) pagerFound=\(pagerScrollView != nil)")
+        }
+
+        /// The stage is going away: hand the pager back.
+        func releasePagerLock() {
+            guard parent.isSelectedPage, pagerLocked else { return }
+            pagerLocked = false
+            pagerScrollView?.isScrollEnabled = true
         }
 
         // MARK: Gestures
