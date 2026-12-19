@@ -80,6 +80,10 @@ struct SettingsSheetView: View {
     @AppStorage("settings.defaultToFrontCamera") private var defaultToFrontCamera: Bool = false
     @AppStorage("settings.enableSmartHDR") private var enableSmartHDR: Bool = true
 
+    // Paper sheen in the photo viewer (read by the viewer's stage)
+    @AppStorage("settings.paperSheen") private var paperSheen: Bool = true
+    @AppStorage("settings.paperSheenAmount") private var paperSheenAmount: Double = 3.0
+
     // Debug toggle (no-op beyond showing debug overlays)
     @AppStorage("settings.debugView") private var debugView: Bool = false
 
@@ -130,6 +134,34 @@ struct SettingsSheetView: View {
                             .padding(.horizontal, 16)
                             .padding(.vertical, 11)
                             .debugBorder()
+                    }
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(SettingsGroupBg())
+                }
+
+                // Viewer Settings
+                Section {
+                    VStack(spacing: 0) {
+                        Toggle("Paper sheen", isOn: $paperSheen)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 11)
+                            .debugBorder()
+                        if paperSheen {
+                            Divider().padding(.leading, 16)
+                            VStack(spacing: 6) {
+                                HStack {
+                                    Text("Glint amount")
+                                    Spacer()
+                                    Text("\(Int(paperSheenAmount.rounded()))%")
+                                        .foregroundStyle(.white.opacity(0.6))
+                                }
+                                Slider(value: $paperSheenAmount, in: 0.5...10, step: 0.5)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 11)
+                            .debugBorder()
+                        }
                     }
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
@@ -252,6 +284,12 @@ struct SettingsSheetView: View {
         }
         .onChange(of: enableSmartHDR) { _, newValue in
             AppLogger.shared.log(.info, "Settings", "Toggle enableSmartHDR changed to \(newValue)")
+        }
+        .onChange(of: paperSheen) { _, newValue in
+            AppLogger.shared.log(.info, "Settings", "Toggle paperSheen changed to \(newValue)")
+        }
+        .onChange(of: paperSheenAmount) { _, newValue in
+            AppLogger.shared.log(.info, "Settings", "Paper sheen amount changed to \(newValue)")
         }
         .onChange(of: debugView) { _, newValue in
             AppLogger.shared.log(.info, "Settings", "Toggle debugView changed to \(newValue)")

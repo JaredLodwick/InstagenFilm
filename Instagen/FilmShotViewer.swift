@@ -378,6 +378,12 @@ private struct FilmShotPage: View {
     @EnvironmentObject private var store: FilmRollStore
     @EnvironmentObject private var lab: DevelopmentQueue
 
+    /// Paper sheen preference (set in the camera screen's
+    /// Settings sheet): whether the stage's matte-print glint
+    /// layer shows, and how many grains may glint.
+    @AppStorage("settings.paperSheen") private var paperSheen: Bool = true
+    @AppStorage("settings.paperSheenAmount") private var paperSheenAmount: Double = 3.0
+
     /// The page's two states (see the type comment). The mode
     /// is the discrete truth (orientation, gesture ownership);
     /// modeProgress is its animated shadow and drives layout.
@@ -655,7 +661,9 @@ private struct FilmShotPage: View {
                           },
                           onPinchClose: { onExitRequested(0) },
                           maxMagnification: cloudModel != nil ? 3000 : 0,
-                          isSelectedPage: isSelected)
+                          isSelectedPage: isSelected,
+                          sheenEnabled: paperSheen,
+                          sheenAmount: paperSheenAmount)
                 .frame(width: size.width, height: stageHeight(in: size))
                 // Never fade the stage out from under the
                 // cloud: at alpha <= 0.01 UIKit hit testing
@@ -1465,6 +1473,12 @@ struct FilmStageView: UIViewRepresentable {
     /// page. Only the selected page's stage may write the
     /// pager's scroll state; neighbours stay out of it.
     var isSelectedPage: Bool = true
+    /// Paper sheen preference from the Settings sheet:
+    /// whether the matte-print glint layer shows at all,
+    /// and how many paper grains may glint (percent of
+    /// cells, the Glint amount slider).
+    var sheenEnabled: Bool = true
+    var sheenAmount: Double = 3.0
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -1676,9 +1690,11 @@ struct FilmStageView: UIViewRepresentable {
         /// actually be seen.
         func updateSheen() {
             guard let sheenView else { return }
+            sheenView.setAmount(parent.sheenAmount)
             let t = min(max((Double(zoomScale) - 1.12) / 0.43, 0), 1)
             let fade = 1 - t * t * (3 - 2 * t)
-            let visible = interactionEnabled && parent.isSelectedPage && fade > 0.01
+            let visible = parent.sheenEnabled && interactionEnabled
+                && parent.isSelectedPage && fade > 0.01
             sheenView.setIntensity(visible ? fade : 0)
             if visible {
                 sheenView.startMotion()
@@ -2092,6 +2108,11 @@ private struct SheenUniforms {
     var viewSize: SIMD2<Float> = .zero
     /// Paper grain cell size in points.
     var cellSize: Float = 2.4
+    /// Eligibility gate: a cell may glint only when its
+    /// gate hash clears this (1 - amount/100, from the
+    /// Settings Glint amount). Appended at the end; the
+    /// Metal struct matches.
+    var gateThreshold: Float = 0.97
 }
 
 private let sheenShaderSource = """
@@ -2103,6 +2124,7 @@ struct SheenUniforms {
     float intensity;
     float2 viewSize;
     float cellSize;
+    float gateThreshold;
 };
 
 struct SheenOut {
@@ -2158,7 +2180,7 @@ fragment float4 sheenFragment(SheenOut in [[stage_in]],
     float align = max(dot(facet, u.light), 0.0);
     float lobeWidth = 0.085 * (0.7 + 0.6 * rWidth);
     float lobe = exp(-pow((1.0 - align) / lobeWidth, 2.0));
-    float eligible = step(0.97, rGate);
+    float eligible = step(u.gateThreshold, rGate);
     float glint = lobe * pow(rStrength, 3.0) * eligible * dotShape;
 
     // The broad matte wash: a whisper of light leaning in
@@ -2272,6 +2294,16 @@ final class PaperSheenView: MTKView {
         photoTexture = try? loader.newTexture(cgImage: cgImage,
                                               options: [.SRGB: false as NSNumber])
         setNeedsDisplay()
+    }
+
+    /// How many paper grains may glint, as a percentage of
+    /// cells (Settings > Paper sheen > Glint amount).
+    func setAmount(_ percent: Double) {
+        let threshold = Float(1 - min(max(percent, 0), 20) / 100)
+        if abs(threshold - uniforms.gateThreshold) > 0.0005 {
+            uniforms.gateThreshold = threshold
+            setNeedsDisplay()
+        }
     }
 
     /// The stage's fade, 0..1. Changes below the visible
