@@ -28,12 +28,26 @@ struct FilmRollView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selectedShotID: UUID?
     /// Global frames of the grid cells, reported up by the cells
-    /// themselves - the viewer's entry hero starts from the
-    /// tapped cell's frame.
+    /// themselves - the hero flight starts from the tapped
+    /// cell's frame.
     @State private var cellFrames: [UUID: CGRect] = [:]
-    /// The tapped cell's frame + image, handed to the viewer for
-    /// its hero; cleared when the viewer closes.
-    @State private var heroSource: FilmShotViewer.HeroSource?
+    /// The hero flight's raw material: the tapped cell's shot,
+    /// frame and a downsample of its print. The roll flies it
+    /// into the viewer and home again - the viewer itself owns
+    /// no hero state (2026-12-18: the hero moved here after the
+    /// in-viewer version silently never played).
+    @State private var heroShotID: UUID?
+    @State private var heroImage: UIImage?
+    @State private var heroFrame: CGRect?
+    /// 0 = in the cell, 1 = in the stage.
+    @State private var heroProgress: CGFloat = 1
+    @State private var heroFlying = false
+    /// The drag height the print was released at; the exit
+    /// flight starts there and blends it out.
+    @State private var heroExitDrag: CGFloat = 0
+    /// The shot currently on stage in the viewer, reported up
+    /// by the viewer - the hero only flies home to its own shot.
+    @State private var viewerShotID: UUID?
 
     private let columns = [
         GridItem(.flexible(), spacing: 2),
@@ -56,19 +70,7 @@ struct FilmRollView: View {
                             ForEach(store.shots) { shot in
                                 FilmShotCell(shot: shot)
                                     .onTapGesture {
-                                        // Snapshot the cell's frame and
-                                        // image for the viewer's hero
-                                        // before presenting it.
-                                        if let frame = cellFrames[shot.id],
-                                           let image = FilmFileImage.downsampledImage(
-                                               at: store.url(for: shot.developedFilename ?? shot.previewFilename),
-                                               maxPixelSize: 800) {
-                                            heroSource = FilmShotViewer.HeroSource(frame: frame,
-                                                                                    image: image)
-                                        } else {
-                                            heroSource = nil
-                                        }
-                                        selectedShotID = shot.id
+                                        openShot(shot)
                                     }
                             }
                         }
@@ -114,19 +116,130 @@ struct FilmRollView: View {
                 FilmShotViewer(
                     shotIDs: store.shots.map(\.id),
                     initialShotID: selectedShotID,
-                    heroSource: heroSource,
-                    onClose: {
-                        var transaction = Transaction()
-                        transaction.disablesAnimations = true
-                        withTransaction(transaction) {
-                            self.selectedShotID = nil
-                            heroSource = nil
-                        }
-                    })
+                    hasHero: heroShotID != nil,
+                    heroFlying: heroFlying,
+                    heroProgress: heroProgress,
+                    onExitRequested: handleExitRequested,
+                    onSelectionChange: { viewerShotID = $0 })
                 .transition(.identity)
                 .zIndex(1)
             }
         }
+        // The hero flight, above the viewer: the tapped cell's
+        // image travelling between its cell and the stage rect,
+        // over the grid the whole way.
+        .overlay {
+            if heroFlying, let heroImage, let heroFrame {
+                heroOverlay(image: heroImage, frame: heroFrame)
+                    .zIndex(2)
+            }
+        }
+    }
+
+    // MARK: Hero flight
+
+    /// Snapshot the cell's frame and image, present the viewer
+    /// with its stage hidden, and fly the print up into place.
+    private func openShot(_ shot: FilmShot) {
+        let frame = cellFrames[shot.id]
+        let image = frame != nil ? FilmFileImage.downsampledImage(
+            at: store.url(for: shot.developedFilename ?? shot.previewFilename),
+            maxPixelSize: 800) : nil
+        AppLogger.shared.log(.info, "Viewer",
+            "open shot \(shot.id.uuidString.prefix(8)): cellFrame=\(frame != nil) image=\(image != nil)")
+        if let frame, let image {
+            heroShotID = shot.id
+            heroImage = image
+            heroFrame = frame
+            heroExitDrag = 0
+            heroProgress = 0
+            heroFlying = true
+        } else {
+            heroShotID = nil
+            heroImage = nil
+            heroFrame = nil
+            heroFlying = false
+        }
+        viewerShotID = shot.id
+        selectedShotID = shot.id
+        if heroFlying {
+            withAnimation(.spring(response: 0.5, dampingFraction: 0.86)) {
+                heroProgress = 1
+            } completion: {
+                heroFlying = false
+            }
+        }
+    }
+
+    /// The viewer asks to leave. Fly home when the hero's own
+    /// shot is on stage and still on the roll; otherwise just
+    /// close. The flight starts at the drag height the print was
+    /// released at and blends it out.
+    private func handleExitRequested(dragHeight: CGFloat) {
+        guard !heroFlying else { return }
+        if let heroShotID, viewerShotID == heroShotID,
+           store.shot(id: heroShotID) != nil {
+            heroExitDrag = dragHeight
+            heroFlying = true
+            heroProgress = 1
+            withAnimation(.easeIn(duration: 0.3)) {
+                heroProgress = 0
+            } completion: {
+                closeViewer()
+                heroFlying = false
+                self.heroShotID = nil
+                heroImage = nil
+                heroFrame = nil
+            }
+        } else {
+            closeViewer()
+        }
+    }
+
+    private func closeViewer() {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            selectedShotID = nil
+        }
+    }
+
+    /// The flying print: its frame interpolates between the cell
+    /// and the stage's fitted rect by heroProgress, with the exit
+    /// drag blended out along the way.
+    @ViewBuilder
+    private func heroOverlay(image: UIImage, frame: CGRect) -> some View {
+        GeometryReader { geo in
+            let size = geo.size
+            let aspect = image.size.width / max(image.size.height, 1)
+            // The stage's fitted rect (aspectFit, vertically
+            // centered) - the same math the original viewer used.
+            let fitSize: CGSize = {
+                if size.width / size.height > aspect {
+                    return CGSize(width: size.height * aspect, height: size.height)
+                }
+                return CGSize(width: size.width, height: size.width / aspect)
+            }()
+            let fitRect = CGRect(x: (size.width - fitSize.width) / 2,
+                                 y: (size.height - fitSize.height) / 2,
+                                 width: fitSize.width, height: fitSize.height)
+            let t = heroProgress
+            let rect = CGRect(x: frame.minX + (fitRect.minX - frame.minX) * t,
+                              y: frame.minY + (fitRect.minY - frame.minY) * t,
+                              width: frame.width + (fitRect.width - frame.width) * t,
+                              height: frame.height + (fitRect.height - frame.height) * t)
+            let dragBlend = min(max(heroExitDrag, 0) / 300, 1) * t
+            Image(uiImage: image)
+                .resizable()
+                .frame(width: rect.width, height: rect.height)
+                .clipShape(RoundedRectangle(cornerRadius: 12 * (1 - t),
+                                            style: .continuous))
+                .scaleEffect(1 - 0.08 * dragBlend)
+                .position(x: rect.midX, y: rect.midY)
+                .offset(y: heroExitDrag * t)
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
     }
 }
 

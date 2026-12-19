@@ -52,6 +52,23 @@
 //  zip) are the fork's own, carried over with their behavior
 //  unchanged; they live in the details scroll.
 //
+//  Round 3 (same day, after Jared's second test recording):
+//  the hero moved OUT of the page and into the roll - the
+//  in-page flight silently never played, and the roll is the
+//  one view that owns both ends of it (the cell, and the
+//  space above the grid), with no coordinate conversion to
+//  get wrong. The page only hides its stage and fades its
+//  black while the roll says a flight is in the air. DETAILS
+//  also changed shape: the scroll is full-page under the
+//  stage from the start, its column padded down by the
+//  stage's current height, and in DETAILS the stage rides
+//  the scroll's offset up and out - the photo scrolls with
+//  the content, Photos-style, instead of pinning while text
+//  slid underneath it. The pager locks in DETAILS, and a
+//  pull down on the photo itself collapses back: the stage
+//  is touch-transparent there, so the pull belongs to the
+//  scroll.
+//
 
 import SwiftUI
 import UIKit
@@ -61,20 +78,21 @@ struct FilmShotViewer: View {
     /// opens; pages resolve their shots live from the store.
     let shotIDs: [UUID]
     let initialShotID: UUID
-    /// Where the tapped roll cell sits (window coordinates) and
-    /// what it shows, for the entry/exit hero. Nil when the roll
-    /// could not provide them (the viewer then opens plainly).
-    let heroSource: HeroSource?
-    /// Remove the viewer (the roll takes its overlay down).
-    /// There is no presentation to dismiss - the viewer is an
-    /// overlay in the roll's hierarchy, so this is the only way
-    /// out, and pages route their exits through the shell.
-    let onClose: () -> Void
-
-    struct HeroSource {
-        let frame: CGRect
-        let image: UIImage
-    }
+    /// True when the roll has a hero image for the initial shot.
+    let hasHero: Bool
+    /// True while the roll's hero flight is in the air.
+    let heroFlying: Bool
+    /// The flight's progress (0 = in the cell, 1 = in the
+    /// stage); the pages fade their black out with it so the
+    /// grid shows through the flight.
+    let heroProgress: CGFloat
+    /// The user wants out. The value is the drag height at
+    /// release (0 for button exits) so the roll's flight home
+    /// can start where the print was let go.
+    let onExitRequested: (CGFloat) -> Void
+    /// Reports pager selection changes so the roll knows which
+    /// shot is on stage (the hero only flies home to its own).
+    let onSelectionChange: (UUID) -> Void
 
     @EnvironmentObject private var store: FilmRollStore
 
@@ -84,17 +102,18 @@ struct FilmShotViewer: View {
     /// keyed by shot, for the toolbar menu's Share item.
     @State private var shareURLs: [UUID: URL] = [:]
     @State private var showDeleteConfirm = false
-    /// Bumped by the X button: the selected page answers it -
-    /// flying home first when it has a hero, closing at once
-    /// otherwise - so the X and the pull-down share one exit.
-    @State private var closeNonce = 0
 
     init(shotIDs: [UUID], initialShotID: UUID,
-         heroSource: HeroSource? = nil, onClose: @escaping () -> Void) {
+         hasHero: Bool, heroFlying: Bool, heroProgress: CGFloat,
+         onExitRequested: @escaping (CGFloat) -> Void,
+         onSelectionChange: @escaping (UUID) -> Void) {
         self.shotIDs = shotIDs
         self.initialShotID = initialShotID
-        self.heroSource = heroSource
-        self.onClose = onClose
+        self.hasHero = hasHero
+        self.heroFlying = heroFlying
+        self.heroProgress = heroProgress
+        self.onExitRequested = onExitRequested
+        self.onSelectionChange = onSelectionChange
         _orderedIDs = State(initialValue: shotIDs)
         _selectedID = State(initialValue: initialShotID)
     }
@@ -108,9 +127,10 @@ struct FilmShotViewer: View {
                     FilmShotPage(
                         shotID: id,
                         isSelected: id == selectedID,
-                        heroSource: id == initialShotID ? heroSource : nil,
-                        closeNonce: closeNonce,
-                        onClose: onClose,
+                        hasHero: id == initialShotID && hasHero,
+                        heroFlying: id == initialShotID && heroFlying,
+                        heroProgress: heroProgress,
+                        onExitRequested: onExitRequested,
                         onDeleted: { handleDeleted(id) },
                         onShareReady: { url in
                             if let url { shareURLs[id] = url }
@@ -120,14 +140,14 @@ struct FilmShotViewer: View {
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            .background(Color.black)
+            .background(Color.black.opacity(heroFlying ? Double(heroProgress) : 1))
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Close", systemImage: "xmark") {
-                        closeNonce += 1
+                        onExitRequested(0)
                     }
                     .labelStyle(.iconOnly)
                     .foregroundStyle(.white)
@@ -171,6 +191,9 @@ struct FilmShotViewer: View {
                 Text("The developed print is removed. The negative is removed too, unless a re-developed entry still uses it.")
             }
         }
+        .onChange(of: selectedID) { _, newValue in
+            onSelectionChange(newValue)
+        }
         // Pages drive the orientation gate by mode while the
         // viewer is up; leaving restores the app-wide portrait
         // lock whatever mode the last page was in.
@@ -184,7 +207,7 @@ struct FilmShotViewer: View {
         orderedIDs.remove(at: index)
         shareURLs[id] = nil
         if orderedIDs.isEmpty {
-            onClose()
+            onExitRequested(0)
         } else if selectedID == id {
             selectedID = orderedIDs[min(index, orderedIDs.count - 1)]
         }
@@ -210,18 +233,22 @@ struct FilmShotViewer: View {
 /// step aside when it is deleted.
 private struct FilmShotPage: View {
     let shotID: UUID
-    /// Only the selected page drives the orientation gate and
-    /// answers the shell's close request (the TabView keeps
-    /// neighbours alive).
+    /// Only the selected page drives the orientation gate (the
+    /// TabView keeps neighbours alive).
     let isSelected: Bool
-    /// The tapped cell's frame + image, initial page only.
-    let heroSource: FilmShotViewer.HeroSource?
-    /// The shell's X-button counter; the selected page answers
-    /// an increment with its hero exit (or an immediate close).
-    let closeNonce: Int
-    /// Close the viewer (back to the roll) - the hero exit's
-    /// last step, and the Lab Controls completion path.
-    let onClose: () -> Void
+    /// Whether the roll has a hero for this page's shot (the
+    /// initial page only): a drag dismissal then hands its
+    /// release height up instead of flinging locally.
+    let hasHero: Bool
+    /// True while the roll's hero flight is in the air: the
+    /// stage hides and the black fades so the flight plays
+    /// over the grid.
+    let heroFlying: Bool
+    /// The flight's progress, for the black fade.
+    let heroProgress: CGFloat
+    /// Ask the roll to close the viewer; the value is the
+    /// drag height at release (0 for non-drag exits).
+    let onExitRequested: (CGFloat) -> Void
     /// This shot was deleted from inside the page.
     let onDeleted: () -> Void
     /// The page's share zip is ready (for the toolbar menu).
@@ -242,19 +269,12 @@ private struct FilmShotPage: View {
     /// VerticalDragObserver drove its page.
     @State private var dragTranslation: CGSize = .zero
 
-    // Entry / exit hero state. heroProgress 0 = the print sits
-    // in the tapped cell, 1 = it fills its stage. When a hero
-    // exists the page is BORN at 0 with the overlay visible and
-    // the stage hidden (see init) - the first frame is already
-    // the animation's first frame.
-    @State private var heroVisible: Bool
-    @State private var heroProgress: CGFloat
-    @State private var entryHeroPlayed = false
-    @State private var exiting = false
-    /// The drag offset captured at the dismissal fling, blended
-    /// out as the hero flies home so the handoff doesn't jump.
-    @State private var exitDragStart: CGFloat = 0
-    @State private var exitDragBlend: CGFloat = 0
+    /// Bumped on every entry into DETAILS so the scroll view
+    /// is reborn at the top.
+    @State private var detailsSession = 0
+    /// How far the details scroll has scrolled (points, >= 0);
+    /// the stage header follows it up and out.
+    @State private var detailsScrollOffset: CGFloat = 0
 
     @State private var showDeleteConfirmation = false
     @State private var redevelopedNotice = false
@@ -291,23 +311,6 @@ private struct FilmShotPage: View {
         var id: String { rawValue }
     }
 
-    init(shotID: UUID, isSelected: Bool,
-         heroSource: FilmShotViewer.HeroSource?, closeNonce: Int,
-         onClose: @escaping () -> Void, onDeleted: @escaping () -> Void,
-         onShareReady: @escaping (URL?) -> Void) {
-        self.shotID = shotID
-        self.isSelected = isSelected
-        self.heroSource = heroSource
-        self.closeNonce = closeNonce
-        self.onClose = onClose
-        self.onDeleted = onDeleted
-        self.onShareReady = onShareReady
-        // The hero's first frame, from birth: print in the cell,
-        // overlay up, stage hidden behind it.
-        _heroVisible = State(initialValue: heroSource != nil)
-        _heroProgress = State(initialValue: heroSource != nil ? 0 : 1)
-    }
-
     private var shot: FilmShot? { store.shot(id: shotID) }
 
     var body: some View {
@@ -319,7 +322,7 @@ private struct FilmShotPage: View {
                 ContentUnavailableView("Shot removed", systemImage: "film.slash")
             }
         }
-        .background(Color.black)
+        .background(Color.black.opacity(heroFlying ? Double(heroProgress) : 1))
         .fullScreenCover(isPresented: $showGrainCloud) {
             if let shot, let developed = shot.developedFilename {
                 // The cloud re-simulates the shot from its seed and
@@ -351,16 +354,6 @@ private struct FilmShotPage: View {
         .onAppear { applyOrientation() }
         .onChange(of: isSelected) { _, _ in applyOrientation() }
         .onChange(of: mode) { _, _ in applyOrientation() }
-        .onChange(of: closeNonce) { _, _ in
-            // The shell's X: the selected page flies home when
-            // it has a hero, and closes at once otherwise.
-            guard isSelected, !exiting else { return }
-            if heroSource != nil {
-                exitWithHero(fromDrag: .zero)
-            } else {
-                onClose()
-            }
-        }
     }
 
     /// Rotation follows the mode, Photos-style: the fixed stage
@@ -376,6 +369,8 @@ private struct FilmShotPage: View {
     /// spring - one motion, shared by the swipe-up, the
     /// pull-past-the-top return, and nothing else.
     private func setMode(_ newMode: PageMode) {
+        if newMode == .details { detailsSession += 1 }
+        if newMode == .fixed { detailsScrollOffset = 0 }
         withAnimation(.spring(response: 0.42, dampingFraction: 0.95)) {
             mode = newMode
             modeProgress = newMode == .details ? 1 : 0
@@ -386,26 +381,26 @@ private struct FilmShotPage: View {
     @ViewBuilder
     private func pageRoot(for shot: FilmShot) -> some View {
         GeometryReader { geo in
-            ZStack {
-                Color.black
-                VStack(spacing: 0) {
-                    stageBox(for: shot, in: geo.size)
-                    detailsBox(for: shot, in: geo.size)
-                }
-                if heroVisible, let heroSource {
-                    heroOverlay(heroSource,
-                                in: geo.size,
-                                origin: geo.frame(in: .global).origin)
-                }
+            ZStack(alignment: .top) {
+                detailsScroll(for: shot, in: geo.size)
+                stageBox(for: shot, in: geo.size)
             }
+            .background(Color.black.opacity(heroFlying ? Double(heroProgress) : 1))
+            .background(PagerLock(locked: mode == .details, active: isSelected))
         }
     }
 
     /// The print's height at the current end of the morph: the
     /// full screen when fixed, its natural aspect-fit height
     /// (capped at 55% of the screen) as the details header.
+    /// The print's height as the DETAILS header: its natural
+    /// aspect-fit height, capped at 55% of the screen.
+    private func headerHeight(in size: CGSize) -> CGFloat {
+        min(size.width / max(headerAspect, 0.2), size.height * 0.55)
+    }
+
     private func stageHeight(in size: CGSize) -> CGFloat {
-        let header = min(size.width / max(headerAspect, 0.2), size.height * 0.55)
+        let header = headerHeight(in: size)
         return size.height + (header - size.height) * modeProgress
     }
 
@@ -425,26 +420,28 @@ private struct FilmShotPage: View {
         let dragScale = max(0.9, 1.0 - (down / max(1, size.height)) * 0.2)
         let cornerRadius = 36 * min(down / 250, 1)
         let yOffset = dy >= 0 ? dy : dy * 0.3
+        // In DETAILS the header rides the scroll up and out.
+        let follow = mode == .details
+            ? -min(detailsScrollOffset, headerHeight(in: size)) : 0
         ZStack(alignment: .bottom) {
             FilmStageView(url: displayURL(for: shot),
                           dragTranslation: $dragTranslation,
                           cornerRadius: cornerRadius,
-                          interactionEnabled: mode == .fixed,
+                          interactionEnabled: mode == .fixed && !heroFlying,
                           onDragEnded: handleDragEnded)
                 .frame(width: size.width, height: stageHeight(in: size))
-                .opacity(heroVisible ? 0 : 1)
+                .opacity(heroFlying ? 0 : 1)
             if !isDeveloped(shot) {
                 stateOverlay(for: shot)
                     .padding(.bottom, 28)
-                    .opacity(heroVisible ? 0 : 1)
+                    .opacity(heroFlying ? 0 : 1)
             }
         }
         .frame(width: size.width, height: stageHeight(in: size))
-        .offset(y: yOffset)
+        .offset(y: yOffset + follow)
         .scaleEffect(dragScale)
         .animation(.interactiveSpring(response: 0.3, dampingFraction: 0.95),
                    value: dragTranslation)
-        .onAppear { playEntryHero() }
     }
 
     private func isDeveloped(_ shot: FilmShot) -> Bool {
@@ -505,8 +502,12 @@ private struct FilmShotPage: View {
             let generator = UIImpactFeedbackGenerator(style: .light)
             generator.prepare()
             generator.impactOccurred()
-            if heroSource != nil {
-                exitWithHero(fromDrag: translation)
+            if hasHero {
+                // Hand the release height to the roll: its
+                // flight home starts where the print was let
+                // go. The stage hides as the flight begins.
+                dragTranslation = .zero
+                onExitRequested(translation.height)
             } else {
                 // The original's fling: keep travelling with the
                 // flick's momentum, then close.
@@ -514,7 +515,7 @@ private struct FilmShotPage: View {
                     dragTranslation.height += max(200, vY * 0.15)
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                    onClose()
+                    onExitRequested(0)
                 }
             }
         } else if y < -60 || (y < 0 && vY < -600) {
@@ -533,28 +534,32 @@ private struct FilmShotPage: View {
 
     // MARK: - The record (details)
 
-    /// The details scroll: it owns the space the morph leaves
-    /// under the stage - zero height when fixed, the rest of
-    /// the screen when open - and its content is anchored to
-    /// its top, so opening reads as the record rising into the
-    /// space the shrinking print vacates. Scrolling back to the
-    /// top and pulling a little further hands the page back to
-    /// FIXED.
+    /// The details scroll: full-page, under the stage, from
+    /// the start. The column is padded down by however tall
+    /// the stage currently is, so during the morph it rises
+    /// with the shrinking print, and in DETAILS the stage -
+    /// riding the scroll's offset - scrolls up and out over
+    /// the padding exactly as if it were the scroll's own
+    /// first element. Scrolling back to the top and pulling a
+    /// little further (on the content, or on the photo
+    /// itself: the stage is touch-transparent in DETAILS)
+    /// hands the page back to FIXED.
     @ViewBuilder
-    private func detailsBox(for shot: FilmShot, in size: CGSize) -> some View {
-        let height = (size.height - stageHeight(in: size)) * modeProgress
+    private func detailsScroll(for shot: FilmShot, in size: CGSize) -> some View {
         ScrollView {
             detailsColumn(for: shot)
                 .padding(16)
+                .padding(.top, stageHeight(in: size))
                 .frame(width: size.width)
         }
-        .frame(width: size.width, height: height)
-        .clipped()
+        .frame(width: size.width, height: size.height)
+        .id(detailsSession)
         .opacity(modeProgress)
         .allowsHitTesting(mode == .details)
         .onScrollGeometryChange(for: CGFloat.self) { geo in
             geo.contentOffset.y + geo.contentInsets.top
         } action: { _, offset in
+            detailsScrollOffset = max(0, offset)
             if offset < -55 {
                 exitDetails()
             }
@@ -588,7 +593,7 @@ private struct FilmShotPage: View {
                 // action stack below opens this panel. Running it
                 // closes the viewer back to the roll.
                 LabControlsView(shot: shot) {
-                    onClose()
+                    onExitRequested(0)
                 }
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
@@ -633,99 +638,6 @@ private struct FilmShotPage: View {
         }
     }
 
-    // MARK: - Hero
-
-    /// Entry: the print flies from the tapped cell into the
-    /// stage. The page was born with the hero up (progress 0,
-    /// stage hidden), so this only has to run the spring - no
-    /// cover transition to wait out, the roll is right there
-    /// under the overlay.
-    private func playEntryHero() {
-        guard heroSource != nil, !entryHeroPlayed else { return }
-        entryHeroPlayed = true
-        withAnimation(.spring(response: 0.5, dampingFraction: 0.86)) {
-            heroProgress = 1
-        } completion: {
-            heroVisible = false
-        }
-    }
-
-    /// Exit: the hero takes over from the stage (its drag offset
-    /// blended out so the handoff doesn't jump) and flies back
-    /// into the cell - which is genuinely visible, the viewer
-    /// being an overlay on the roll - then the shell closes.
-    private func exitWithHero(fromDrag translation: CGSize) {
-        guard !exiting else { return }
-        exiting = true
-        exitDragStart = translation.height
-        exitDragBlend = 1
-        heroVisible = true
-        heroProgress = 1
-        dragTranslation = .zero
-        withAnimation(.easeIn(duration: 0.3)) {
-            heroProgress = 0
-            exitDragBlend = 0
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            onClose()
-        }
-    }
-
-    /// The hero image at heroProgress: its container interpolates
-    /// between the tapped cell's frame and the stage's fit rect,
-    /// and the image inside interpolates between the cell's
-    /// cover-fill and the stage's fit - the two ends are the same
-    /// photograph, so the morph never stretches it.
-    @ViewBuilder
-    private func heroOverlay(_ hero: FilmShotViewer.HeroSource,
-                             in size: CGSize,
-                             origin: CGPoint) -> some View {
-        let t = heroProgress
-        let iw = max(hero.image.size.width, 1)
-        let ih = max(hero.image.size.height, 1)
-        // The stage's fit rect, in page coordinates.
-        let fitScale = min(size.width / iw, size.height / ih)
-        let fitSize = CGSize(width: iw * fitScale, height: ih * fitScale)
-        let fitRect = CGRect(x: (size.width - fitSize.width) / 2,
-                             y: (size.height - fitSize.height) / 2,
-                             width: fitSize.width, height: fitSize.height)
-        // The cell's frame, converted from window coordinates.
-        let src = CGRect(x: hero.frame.minX - origin.x,
-                         y: hero.frame.minY - origin.y,
-                         width: hero.frame.width, height: hero.frame.height)
-        // The image's cover-fill inside the cell.
-        let coverScale = max(src.width / iw, src.height / ih)
-        let coverSize = CGSize(width: iw * coverScale, height: ih * coverScale)
-        let coverOrigin = CGPoint(x: (src.width - coverSize.width) / 2,
-                                  y: (src.height - coverSize.height) / 2)
-        let cRect = CGRect(x: lerp(src.minX, fitRect.minX, t),
-                           y: lerp(src.minY, fitRect.minY, t),
-                           width: lerp(src.width, fitRect.width, t),
-                           height: lerp(src.height, fitRect.height, t))
-        let iSize = CGSize(width: lerp(coverSize.width, fitSize.width, t),
-                           height: lerp(coverSize.height, fitSize.height, t))
-        let iOrigin = CGPoint(x: lerp(coverOrigin.x, 0, t),
-                              y: lerp(coverOrigin.y, 0, t))
-        ZStack(alignment: .topLeading) {
-            Image(uiImage: hero.image)
-                .resizable()
-                .frame(width: iSize.width, height: iSize.height)
-                .offset(x: iOrigin.x, y: iOrigin.y)
-        }
-        .frame(width: cRect.width, height: cRect.height)
-        .clipShape(RoundedRectangle(cornerRadius: lerp(6, 0, t),
-                                    style: .continuous))
-        .position(x: cRect.midX, y: cRect.midY)
-        .offset(y: exiting ? exitDragStart * exitDragBlend : 0)
-        .scaleEffect(exiting
-            ? 1 - 0.08 * exitDragBlend * min(max(exitDragStart, 0) / 300, 1)
-            : 1)
-        .allowsHitTesting(false)
-    }
-
-    private func lerp(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat {
-        a + (b - a) * t
-    }
 
     /// The roll file backing one Stages tab, when the shot has it.
     private func stageFile(for tab: StageTab, in shot: FilmShot) -> String? {
@@ -1189,7 +1101,9 @@ private struct FilmShotPage: View {
             }
             .buttonStyle(.bordered)
 
-            deleteButton()
+            // No Delete in this stack: deleting lives in the
+            // viewer's More menu (the state rows below keep
+            // their own, for throwing a shot away mid-lab).
         }
     }
 
@@ -1231,7 +1145,33 @@ private struct FilmShotPage: View {
     }
 }
 
+// MARK: - Pager lock
 
+/// Locks the TabView pager while the selected page is in
+/// DETAILS. Only the selected page acts; neighbours render
+/// it inert so they can never unlock what it locked.
+private struct PagerLock: UIViewRepresentable {
+    let locked: Bool
+    let active: Bool
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        guard active else { return }
+        var current = uiView.superview
+        while let view = current {
+            if let scroll = view as? UIScrollView {
+                scroll.isScrollEnabled = !locked
+                return
+            }
+            current = view.superview
+        }
+    }
+}
 
 // MARK: - Stage
 
@@ -1374,6 +1314,11 @@ struct FilmStageView: UIViewRepresentable {
         /// then see nothing committed and stay quiet. Any zoom
         /// resets to fit: the header is a header.
         func setInteractionEnabled(_ enabled: Bool) {
+            // Touch transparency is not stateful like the rest:
+            // in Details the container must never intercept touches
+            // (pulls on the photo belong to the scroll beneath it),
+            // so set it even when nothing else changes.
+            container?.isUserInteractionEnabled = enabled
             guard enabled != interactionEnabled else { return }
             interactionEnabled = enabled
             if !enabled {
