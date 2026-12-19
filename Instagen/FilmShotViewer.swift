@@ -84,6 +84,19 @@
 //  master, itself cached), and the zip builds late, off
 //  the main actor, only when the print changed.
 //
+//  Round 5 (same evening): the grain cloud moves into the
+//  stage. Opening a shot now background-prepares its cloud
+//  (GrainCloudPreparer, utility priority - the open never
+//  waits for it), and the stage reports its camera as it
+//  zooms. Once the cloud is ready, the first stretch of
+//  pinch crossfades the stage's print into an embedded
+//  cloud driven by the stage's own magnification and
+//  focus - a 1:1 lock, so the framing cannot drift - and
+//  the cloud's internal handoff takes it from print to
+//  grains as the dive deepens, exactly as in the
+//  full-screen cloud (which now shares the same
+//  preparation, and opens instantly after browsing).
+//
 
 import SwiftUI
 import UIKit
@@ -302,6 +315,16 @@ private struct FilmShotPage: View {
     /// How far the details scroll has scrolled (points, >= 0);
     /// the stage header follows it up and out.
     @State private var detailsScrollOffset: CGFloat = 0
+    /// The stage's camera, reported by FilmStageView: the
+    /// grain cloud embedded over the stage is driven by these
+    /// exact numbers, so zooming crosses into the cloud with
+    /// the framing locked 1:1.
+    @State private var stageMagnification: Double = 1
+    @State private var stageFocus = CGPoint(x: 0.5, y: 0.5)
+    /// This shot's grain cloud, background-prepared when the
+    /// page opens; nil until ready - and until then the stage
+    /// simply zooms the print, however deep the pinch goes.
+    @State private var cloudModel: GrainCloudModel?
 
     @State private var showDeleteConfirmation = false
     @State private var redevelopedNotice = false
@@ -391,9 +414,44 @@ private struct FilmShotPage: View {
                 headerAspect = aspect
             }
         }
+        .task(id: shotID) {
+            if isSelected { startCloudPrep() }
+        }
+        .onChange(of: isSelected) { _, selected in
+            if selected { startCloudPrep() }
+        }
         .onAppear { applyOrientation() }
         .onChange(of: isSelected) { _, _ in applyOrientation() }
         .onChange(of: mode) { _, _ in applyOrientation() }
+    }
+
+    /// Start (or join) this shot's background grain-cloud
+    /// preparation and hold the model when it lands. Called
+    /// when the page opens and when it becomes the selected
+    /// page; the build itself runs detached at utility
+    /// priority inside GrainCloudPreparer, so nothing here
+    /// can slow the open or the zoom.
+    private func startCloudPrep() {
+        guard cloudModel == nil, let shot, case .developed = shot.state,
+              let developed = shot.developedFilename else { return }
+        let url = store.url(for: developed)
+        let seed = shot.seed
+        let stock = shot.effectiveStock
+        Task {
+            cloudModel = await GrainCloudPreparer.model(
+                imageURL: url, seed: seed, stock: stock)
+        }
+    }
+
+    /// How far the embedded grain cloud has taken over from
+    /// the stage's print: a smoothstep across the first
+    /// stretch of pinch (x1.15 to x1.6), and only once the
+    /// cloud is prepared - until then the stage zooms the
+    /// print alone.
+    private var cloudOpacity: Double {
+        guard cloudModel != nil else { return 0 }
+        let t = min(max((stageMagnification - 1.15) / 0.45, 0), 1)
+        return t * t * (3 - 2 * t)
     }
 
     /// Rotation follows the mode, Photos-style: the fixed stage
@@ -469,9 +527,29 @@ private struct FilmShotPage: View {
                           dragTranslation: $dragTranslation,
                           cornerRadius: cornerRadius,
                           interactionEnabled: mode == .fixed && !heroFlying,
-                          onDragEnded: handleDragEnded)
+                          onDragEnded: handleDragEnded,
+                          onZoomChange: { mag, focus in
+                              stageMagnification = mag
+                              stageFocus = focus
+                          })
                 .frame(width: size.width, height: stageHeight(in: size))
-                .opacity(heroFlying ? 0 : 1)
+                .opacity(heroFlying ? 0 : (1 - cloudOpacity))
+            if let cloudModel, cloudOpacity > 0 {
+                // The grain cloud, embedded: driven by the
+                // stage's own camera (the same magnification
+                // and focus), so the dive crosses over with
+                // the framing locked 1:1. Below the grains'
+                // own handoff depth the cloud renders the
+                // print itself, so the crossfade is between
+                // two renderings of the same image - and the
+                // stage keeps every gesture throughout.
+                GrainCloudEmbeddedView(model: cloudModel,
+                                       focusFraction: stageFocus,
+                                       magnification: stageMagnification)
+                    .frame(width: size.width, height: stageHeight(in: size))
+                    .opacity(cloudOpacity)
+                    .allowsHitTesting(false)
+            }
             if !isDeveloped(shot) {
                 stateOverlay(for: shot)
                     .padding(.bottom, 28)
@@ -1258,6 +1336,11 @@ struct FilmStageView: UIViewRepresentable {
     /// back to fit - the header print is not a zoom surface.
     var interactionEnabled: Bool = true
     var onDragEnded: (CGSize, CGSize) -> Void
+    /// Reports the camera (magnification relative to fit, and
+    /// the image point at the container's centre as a fraction
+    /// of the image) whenever it changes, so the page can keep
+    /// an embedded grain cloud's camera locked 1:1 to this one.
+    var onZoomChange: ((Double, CGPoint) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -1323,6 +1406,10 @@ struct FilmStageView: UIViewRepresentable {
         /// Whether `image` is the full decode, or a stand-in
         /// (placeholder / downsample) still waiting for it.
         private var showingFullImage = false
+        /// The last camera reported to the page, so pinch and
+        /// pan event streams only report real changes.
+        private var lastReportedMagnification: Double = -1
+        private var lastReportedFocus = CGPoint(x: -1, y: -1)
 
         // Fit + zoom state. The image view's bounds are the fit
         // size, its center carries the pan offset, and its
@@ -1444,6 +1531,31 @@ struct FilmStageView: UIViewRepresentable {
             } else {
                 clampCenter(animated: false)
             }
+            reportZoom()
+        }
+
+        /// Report the camera to the page (see FilmStageView's
+        /// onZoomChange): magnification relative to fit, and
+        /// the image point under the container's centre as a
+        /// fraction of the image - the same two numbers the
+        /// grain cloud's camera is made of, so driving the
+        /// cloud from them is a 1:1 lock, not a conversion.
+        private func reportZoom() {
+            guard let container, let imageView,
+                  fitSize.width > 0, fitSize.height > 0,
+                  parent.onZoomChange != nil else { return }
+            let local = CGPoint(
+                x: fitSize.width / 2 + (container.bounds.midX - imageView.center.x) / zoomScale,
+                y: fitSize.height / 2 + (container.bounds.midY - imageView.center.y) / zoomScale)
+            let focus = CGPoint(x: local.x / fitSize.width,
+                                y: local.y / fitSize.height)
+            let mag = Double(zoomScale)
+            guard abs(mag - lastReportedMagnification) > 0.0005
+                    || abs(focus.x - lastReportedFocus.x) > 0.0005
+                    || abs(focus.y - lastReportedFocus.y) > 0.0005 else { return }
+            lastReportedMagnification = mag
+            lastReportedFocus = focus
+            parent.onZoomChange?(mag, focus)
         }
 
         // MARK: Zoom geometry
@@ -1467,6 +1579,7 @@ struct FilmStageView: UIViewRepresentable {
             imageView.center = CGPoint(x: centroid.x - v.x * clamped,
                                        y: centroid.y - v.y * clamped)
             clampCenter(animated: false)
+            reportZoom()
         }
 
         private func clampCenter(animated: Bool) {
@@ -1488,6 +1601,7 @@ struct FilmStageView: UIViewRepresentable {
             } else {
                 imageView.center = center
             }
+            reportZoom()
         }
 
         private func resetZoom(animated: Bool) {
@@ -1505,6 +1619,7 @@ struct FilmStageView: UIViewRepresentable {
                 imageView.transform = .identity
                 imageView.center = mid
             }
+            reportZoom()
         }
 
         // MARK: Pager lock

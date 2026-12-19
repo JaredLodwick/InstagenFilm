@@ -116,6 +116,59 @@ final class GrainCloudModel {
     }
 }
 
+// MARK: - Background preparation
+
+/// A grain cloud is expensive to prepare - decoding the print
+/// into a density sampler, then the grain-scale calibration's
+/// ~60k density inversions - so preparation is shared and
+/// started early. The shot viewer warms it the moment a shot
+/// opens, at utility priority where it cannot disturb the
+/// open, and both the embedded cloud and the full-screen
+/// cloud await the same in-flight build instead of starting
+/// their own. Finished models are kept for the last few
+/// shots (each holds its print's decoded density buffer).
+enum GrainCloudPreparer {
+    private static let lock = NSLock()
+    private static var inFlight: [URL: Task<GrainCloudModel?, Never>] = [:]
+    private static let cache: NSCache<NSURL, GrainCloudModel> = {
+        let cache = NSCache<NSURL, GrainCloudModel>()
+        cache.countLimit = 3
+        return cache
+    }()
+
+    /// The prepared model for a print, building it first if
+    /// needed - or joining the build already running for it.
+    static func model(imageURL: URL, seed: UInt32, stock: FilmStock) async -> GrainCloudModel? {
+        if let cached = cache.object(forKey: imageURL as NSURL) { return cached }
+        let task: Task<GrainCloudModel?, Never>
+        lock.lock()
+        if let existing = inFlight[imageURL] {
+            task = existing
+        } else {
+            let created = Task.detached(priority: .utility) { () -> GrainCloudModel? in
+                guard let sampler = PrintDensitySampler(imageURL: imageURL, stock: stock)
+                else { return nil }
+                let diameter = GrainScaleCalibration.measure(
+                    sampler: sampler, stock: stock, seed: seed)
+                return GrainCloudModel(seed: seed, stock: stock,
+                                       sampler: sampler, cloudDiameter: diameter)
+            }
+            inFlight[imageURL] = created
+            task = created
+        }
+        lock.unlock()
+        let result = await task.value
+        lock.lock()
+        inFlight[imageURL] = nil
+        lock.unlock()
+        if let result {
+            cache.setObject(result, forKey: imageURL as NSURL,
+                            cost: result.sampler.imageWidth * result.sampler.imageHeight * 4)
+        }
+        return result
+    }
+}
+
 // MARK: - SwiftUI view
 
 struct GrainCloudView: View {
@@ -159,24 +212,11 @@ struct GrainCloudView: View {
         .background(Color.black)
         .task {
             guard model == nil, !loadFailed else { return }
-            let url = imageURL
-            let stock = stock
-            let seed = seed
-            // Decoding a 2688x4032 JPEG to a byte buffer, and the
-            // grain-scale calibration's ~60k density inversions,
-            // are not main-thread work.
-            let loaded = await Task.detached(priority: .userInitiated) {
-                () -> (PrintDensitySampler, SIMD3<Float>)? in
-                guard let sampler = PrintDensitySampler(imageURL: url, stock: stock)
-                else { return nil }
-                let diameter = GrainScaleCalibration.measure(
-                    sampler: sampler, stock: stock, seed: seed)
-                return (sampler, diameter)
-            }.value
-            if let (sampler, diameter) = loaded {
-                model = GrainCloudModel(seed: seed, stock: stock,
-                                        sampler: sampler,
-                                        cloudDiameter: diameter)
+            // Shared preparation: when the shot viewer already
+            // warmed this print's cloud, this returns at once.
+            if let loaded = await GrainCloudPreparer.model(
+                imageURL: imageURL, seed: seed, stock: stock) {
+                model = loaded
             } else {
                 loadFailed = true
             }
@@ -295,9 +335,44 @@ private struct GrainMetalView: UIViewRepresentable {
     }
 }
 
+// MARK: - Embedded cloud (stage-driven)
+
+/// The cloud as a passive layer inside the shot viewer: the
+/// stage owns the gestures and reports its camera, and this
+/// view renders the cloud at exactly that framing, so the
+/// dive crosses over on a crossfade between two renderings
+/// of the same framing - never a handoff between two cameras
+/// that could disagree. It takes no touches (the stage keeps
+/// the gesture stream throughout); the page also turns hit
+/// testing off.
+struct GrainCloudEmbeddedView: UIViewRepresentable {
+    let model: GrainCloudModel
+    let focusFraction: CGPoint
+    let magnification: Double
+
+    func makeCoordinator() -> GrainCloudCoordinator { GrainCloudCoordinator() }
+
+    func makeUIView(context: Context) -> MTKView {
+        let view = MTKView()
+        view.backgroundColor = .black
+        view.isUserInteractionEnabled = false
+        context.coordinator.attachEmbedded(to: view, model: model)
+        return view
+    }
+
+    func updateUIView(_ view: MTKView, context: Context) {
+        context.coordinator.driveCamera(focusFraction: focusFraction,
+                                         magnification: magnification)
+    }
+
+    func dismantleUIView(_ view: MTKView, coordinator: GrainCloudCoordinator) {
+        coordinator.detach()
+    }
+}
+
 // MARK: - Coordinator (camera, gestures, region regeneration)
 
-private final class GrainCloudCoordinator: NSObject, UIGestureRecognizerDelegate {
+final class GrainCloudCoordinator: NSObject, UIGestureRecognizerDelegate {
 
     // Magnification range and dive thresholds (magnification =
     // scale relative to the fit-the-whole-photo scale). The
@@ -494,6 +569,43 @@ private final class GrainCloudCoordinator: NSObject, UIGestureRecognizerDelegate
         view.addGestureRecognizer(doubleTap)
 
         pushUniforms()
+    }
+
+    /// Embedded attach: the same renderer and print texture as
+    /// the full-screen cloud, but no gesture recognizers - the
+    /// host owns the camera and drives it via driveCamera.
+    func attachEmbedded(to view: MTKView, model: GrainCloudModel) {
+        self.view = view
+        self.model = model
+        focusX = Double(model.sampler.imageWidth) / 2
+        focusY = Double(model.sampler.imageHeight) / 2
+
+        let renderer = GrainRenderer(view: view)
+        self.renderer = renderer
+        if let renderer {
+            renderer.installPrintTexture(sampler: model.sampler)
+            renderer.onResize = { [weak self] in self?.pushUniforms() }
+        } else {
+            AppLogger.shared.log(.info, "GrainCloud", "Metal renderer unavailable; grain cloud disabled")
+        }
+        pushUniforms()
+    }
+
+    /// Drive the camera from the host stage's reported state:
+    /// focus as a fraction of the image, magnification relative
+    /// to fit - the same two numbers the stage's camera is made
+    /// of, so the framings coincide by construction. Uniforms
+    /// update immediately; regeneration follows the existing
+    /// settle-then-regen debounce, exactly as after a gesture.
+    func driveCamera(focusFraction: CGPoint, magnification newMagnification: Double) {
+        guard let model else { return }
+        focusX = Double(focusFraction.x) * Double(model.sampler.imageWidth)
+        focusY = Double(focusFraction.y) * Double(model.sampler.imageHeight)
+        magnification = min(max(newMagnification, Self.minMagnification),
+                            Self.maxMagnification)
+        clampFocus()
+        pushUniforms()
+        scheduleRegen()
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
