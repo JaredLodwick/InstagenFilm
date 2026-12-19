@@ -161,6 +161,14 @@
 //  inert, pinch in flight, vertical drag) and the one
 //  applyPagerLock() reconciles the flag from it.
 //
+//  Round 11 (same evening, Jared's ask): pinch-to-close. A
+//  pinch in that starts at fit is a close gesture - the
+//  print shrinks with the fingers (damped) - and releasing
+//  past x0.75 runs the page's normal exit, so the hero
+//  flies the print back to its grid cell exactly as it
+//  does for the pull-down. Short of the line, the print
+//  springs back to fit.
+//
 
 import SwiftUI
 import UIKit
@@ -625,6 +633,7 @@ private struct FilmShotPage: View {
                               stageMagnification = mag
                               stageFocus = focus
                           },
+                          onPinchClose: { onExitRequested(0) },
                           maxMagnification: cloudModel != nil ? 3000 : 0,
                           isSelectedPage: isSelected)
                 .frame(width: size.width, height: stageHeight(in: size))
@@ -1396,6 +1405,10 @@ private struct FilmShotPage: View {
 ///   clamped to about 12 screen points per image pixel (the
 ///   same ceiling ZoomableImageView uses); double-tap toggles
 ///   fit / 2.5x at the tap point;
+/// - a pinch IN that starts at fit is a close gesture, not a
+///   zoom: the print shrinks with the fingers (damped), and
+///   releasing deep enough hands the page the same exit the
+///   pull-down uses, so the hero flies the print home;
 /// - while zoomed, the same one-finger pan moves the image
 ///   instead of the page.
 struct FilmStageView: UIViewRepresentable {
@@ -1416,6 +1429,10 @@ struct FilmStageView: UIViewRepresentable {
     /// of the image) whenever it changes, so the page can keep
     /// an embedded grain cloud's camera locked 1:1 to this one.
     var onZoomChange: ((Double, CGPoint) -> Void)? = nil
+    /// A pinch-in that started at fit was released deep
+    /// enough to close: the page runs its normal exit (the
+    /// hero flight home when there is one).
+    var onPinchClose: (() -> Void)? = nil
     /// The deepest magnification the stage may be driven to,
     /// when the host has somewhere deeper to go (the grain
     /// cloud's x3000). Zero keeps the print's own cap.
@@ -1505,6 +1522,12 @@ struct FilmStageView: UIViewRepresentable {
         private var fitScale: CGFloat = 1
         private var zoomScale: CGFloat = 1
         private var pinchStartScale: CGFloat = 1
+        /// Pinch-to-close state: whether the live pinch began
+        /// at fit, and the print's visual shrink while an
+        /// inward pinch is tracked. Purely visual - zoomScale
+        /// (and so the reported camera) stays at fit.
+        private var pinchBeganAtFit = false
+        private var dismissScale: CGFloat = 1
         private var panStartCenter: CGPoint = .zero
 
         // Mode-drag direction commitment (the original's).
@@ -1588,6 +1611,7 @@ struct FilmStageView: UIViewRepresentable {
             guard enabled != interactionEnabled else { return }
             interactionEnabled = enabled
             if !enabled {
+                clearDismiss(instant: true)
                 if direction == .vertical {
                     parent.dragTranslation = .zero
                     direction = .undetermined
@@ -1696,6 +1720,44 @@ struct FilmStageView: UIViewRepresentable {
                 imageView.center = center
             }
             reportZoom()
+        }
+
+        /// The pinch-to-close shrink, applied like a zoom but
+        /// tracked apart from zoomScale: anchored at the pinch
+        /// centroid, gone when the gesture resolves.
+        private func setDismissScale(_ newScale: CGFloat, anchoredAt centroid: CGPoint) {
+            guard let imageView else { return }
+            let center = imageView.center
+            let v = CGPoint(x: (centroid.x - center.x) / max(dismissScale, 0.001),
+                            y: (centroid.y - center.y) / max(dismissScale, 0.001))
+            dismissScale = newScale
+            imageView.transform = CGAffineTransform(scaleX: newScale, y: newScale)
+            imageView.center = CGPoint(x: centroid.x - v.x * newScale,
+                                       y: centroid.y - v.y * newScale)
+        }
+
+        /// End the shrink: instantly when the hero is taking
+        /// over (it presents the print at fit, so the snap
+        /// happens underneath it), on a spring when the pinch
+        /// fell short and the print settles back to fit.
+        private func clearDismiss(instant: Bool) {
+            guard let container, let imageView else {
+                dismissScale = 1
+                return
+            }
+            dismissScale = 1
+            let mid = CGPoint(x: container.bounds.midX, y: container.bounds.midY)
+            if instant {
+                imageView.transform = .identity
+                imageView.center = mid
+            } else {
+                UIView.animate(withDuration: 0.35, delay: 0,
+                               usingSpringWithDamping: 0.8,
+                               initialSpringVelocity: 0) {
+                    imageView.transform = .identity
+                    imageView.center = mid
+                }
+            }
         }
 
         private func resetZoom(animated: Bool) {
@@ -1845,6 +1907,8 @@ struct FilmStageView: UIViewRepresentable {
             switch gesture.state {
             case .began:
                 pinchStartScale = zoomScale
+                pinchBeganAtFit = zoomScale <= 1.001
+                dismissScale = 1
                 // A pinch supersedes any mode drag in flight.
                 if direction == .vertical {
                     parent.dragTranslation = .zero
@@ -1853,15 +1917,43 @@ struct FilmStageView: UIViewRepresentable {
                 pinchInFlight = true
                 applyPagerLock()
             case .changed:
-                setZoom(pinchStartScale * gesture.scale,
-                        anchoredAt: gesture.location(in: view))
+                if pinchBeganAtFit, gesture.scale < 1 {
+                    // Pinched in from fit: a close gesture, not
+                    // a zoom. The print shrinks with the fingers
+                    // (damped, the way Photos does it) and the
+                    // camera never moves - zoomScale stays 1.
+                    if zoomScale > 1 { resetZoom(animated: false) }
+                    let visual = max(1 - (1 - gesture.scale) * 0.65, 0.45)
+                    setDismissScale(visual, anchoredAt: gesture.location(in: view))
+                } else {
+                    if dismissScale < 1 { clearDismiss(instant: true) }
+                    setZoom(pinchStartScale * gesture.scale,
+                            anchoredAt: gesture.location(in: view))
+                }
             case .ended, .cancelled, .failed:
                 pinchInFlight = false
-                if zoomScale <= 1.02 {
+                if dismissScale < 1 {
+                    // Released from a pinch-in at fit: deep
+                    // enough flies home through the same exit
+                    // the pull-down uses (the stage snaps back
+                    // to fit under the hero as it takes over);
+                    // short of that, the print springs back. A
+                    // cancelled pinch - DETAILS standing the
+                    // stage down mid-gesture - never closes.
+                    let shouldClose = pinchBeganAtFit && interactionEnabled
+                        && gesture.state == .ended && gesture.scale < 0.75
+                    clearDismiss(instant: shouldClose)
+                    if shouldClose {
+                        let generator = UIImpactFeedbackGenerator(style: .light)
+                        generator.impactOccurred()
+                        parent.onPinchClose?()
+                    }
+                } else if zoomScale <= 1.02 {
                     resetZoom(animated: true)
                 } else {
                     clampCenter(animated: true)
                 }
+                pinchBeganAtFit = false
                 applyPagerLock()
             default:
                 break
