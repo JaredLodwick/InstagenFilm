@@ -92,7 +92,12 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
     private let bottomBarHeight: CGFloat = 48
     private let gapZoomToShutter: CGFloat = 42
     private let gapButtonsToBottomBar: CGFloat = 24
-    private let bottomBarBottomPadding: CGFloat = 100
+    // Was 100 while the zoom pill lived above the shutter;
+    // with the pill gone (2026-12-19) the whole footer
+    // cluster re-anchors 30pt lower, bottom-aligned toward
+    // the home bar - the shutter clears the viewfinder's
+    // bottom edge instead of straddling it (Jared).
+    private let bottomBarBottomPadding: CGFloat = 70
 
     private var anchorPadding: CGFloat { bottomBarBottomPadding + max(bottomSafeInset, 0) }
     private var buttonsBottomPadding: CGFloat { anchorPadding + bottomBarHeight + gapButtonsToBottomBar }
