@@ -150,6 +150,17 @@
 //  enabled. Every lock change is logged, so the console
 //  shows the receipt.
 //
+//  Round 10 (same evening, Jared's second video): the lock
+//  DID engage during the pinch - and the pinch handler's
+//  own end-of-gesture unlock, a leftover of the original
+//  transient drag lock, released it the moment the fingers
+//  lifted, while the state machine still believed it held
+//  it. "After zooming in, if I drag it paginates" exactly.
+//  All transient lock/unlock calls are deleted; the
+//  gesture handlers now only move the state (zoomed,
+//  inert, pinch in flight, vertical drag) and the one
+//  applyPagerLock() reconciles the flag from it.
+//
 
 import SwiftUI
 import UIKit
@@ -1580,7 +1591,6 @@ struct FilmStageView: UIViewRepresentable {
                 if direction == .vertical {
                     parent.dragTranslation = .zero
                     direction = .undetermined
-                    unlockPager()
                 }
                 if isZoomed {
                     resetZoom(animated: true)
@@ -1709,17 +1719,6 @@ struct FilmStageView: UIViewRepresentable {
 
         // MARK: Pager lock
 
-        private func lockPager() {
-            if pagerScrollView == nil {
-                pagerScrollView = findPagerScrollView()
-            }
-            pagerScrollView?.isScrollEnabled = false
-        }
-
-        private func unlockPager() {
-            pagerScrollView?.isScrollEnabled = true
-        }
-
         /// The pager's scroll view, found by fingerprint: the
         /// ancestor scroll view with paging enabled. (First
         /// match by type alone is how the old PagerLock could
@@ -1738,24 +1737,32 @@ struct FilmStageView: UIViewRepresentable {
         }
 
         /// Whether this coordinator currently holds the pager
-        /// lock (the zoom/inert state below), tracked so the
-        /// flag is written on changes only - and logged, so a
-        /// test's console shows the lock engaging.
+        /// lock (the state below), tracked so the flag is
+        /// written on changes only - and logged, so a test's
+        /// console shows the lock engaging.
         private var pagerLocked = false
+
+        /// A pinch between .began and .ended: part of the lock
+        /// state, so the pager is held from the pinch's first
+        /// frame, before the zoom crosses the zoomed line.
+        private var pinchInFlight = false
 
         /// The stage owns the pager's scroll state while its
         /// page is selected: locked whenever the stage is
         /// zoomed (a horizontal drag then pans the image,
-        /// never turns the page) or inert (DETAILS, hero
-        /// flight), unlocked at fit. This is the lock's only
-        /// owner since round 9 - the SwiftUI-side PagerLock
-        /// that used to rewrite the flag on every render is
-        /// gone. (The vertical-drag lock below predates this
-        /// and stays: it is transient within a drag, at fit,
-        /// where this state is unlocked anyway.)
+        /// never turns the page), inert (DETAILS, hero
+        /// flight), mid-pinch, or mid vertical page-drag;
+        /// unlocked at fit with nothing in flight. Every lock
+        /// write in the stage goes through here - the
+        /// transient lock/unlock calls the gesture handlers
+        /// used to make are gone (round 10): the pinch-end
+        /// one released the pager the moment a zoom landed,
+        /// while this state still believed it held the lock,
+        /// so the next drag paged.
         private func applyPagerLock() {
             guard parent.isSelectedPage else { return }
             let want = isZoomed || !interactionEnabled
+                || pinchInFlight || direction == .vertical
             guard want != pagerLocked else { return }
             pagerLocked = want
             if pagerScrollView == nil {
@@ -1802,7 +1809,7 @@ struct FilmStageView: UIViewRepresentable {
                     if absX > 10 || absY > 10 {
                         if absY / (absX + absY) > 0.6 {
                             direction = .vertical
-                            lockPager()
+                            applyPagerLock()
                             if translation.y > 10 && !didHaptic {
                                 let generator = UIImpactFeedbackGenerator(style: .light)
                                 generator.impactOccurred(intensity: 0.5)
@@ -1826,8 +1833,8 @@ struct FilmStageView: UIViewRepresentable {
                                        CGSize(width: velocity.x,
                                               height: velocity.y))
                 }
-                unlockPager()
                 direction = .undetermined
+                applyPagerLock()
             default:
                 break
             }
@@ -1842,19 +1849,20 @@ struct FilmStageView: UIViewRepresentable {
                 if direction == .vertical {
                     parent.dragTranslation = .zero
                     direction = .undetermined
-                    unlockPager()
                 }
-                lockPager()
+                pinchInFlight = true
+                applyPagerLock()
             case .changed:
                 setZoom(pinchStartScale * gesture.scale,
                         anchoredAt: gesture.location(in: view))
             case .ended, .cancelled, .failed:
+                pinchInFlight = false
                 if zoomScale <= 1.02 {
                     resetZoom(animated: true)
                 } else {
                     clampCenter(animated: true)
                 }
-                unlockPager()
+                applyPagerLock()
             default:
                 break
             }
