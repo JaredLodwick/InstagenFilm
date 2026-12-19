@@ -1561,6 +1561,7 @@ struct FilmStageView: UIViewRepresentable {
 
     static func dismantleUIView(_ uiView: StageContainerView, coordinator: Coordinator) {
         coordinator.sheenView?.stopMotion()
+        coordinator.endPresentationTracking()
         coordinator.releasePagerLock()
     }
 
@@ -1593,6 +1594,10 @@ struct FilmStageView: UIViewRepresentable {
         /// pan event streams only report real changes.
         private var lastReportedMagnification: Double = -1
         private var lastReportedFocus = CGPoint(x: -1, y: -1)
+        /// Live while a programmatic camera animation runs:
+        /// reports the presentation camera every frame (see
+        /// animateCamera below).
+        private var cameraDisplayLink: CADisplayLink?
 
         // Fit + zoom state. The image view's bounds are the fit
         // size, its center carries the pan offset, and its
@@ -1714,10 +1719,10 @@ struct FilmStageView: UIViewRepresentable {
         /// is a header, and on pages the pager has not
         /// selected. The gyro only runs while the sheen can
         /// actually be seen.
-        func updateSheen() {
+        func updateSheen(liveZoom: CGFloat? = nil) {
             guard let sheenView else { return }
             sheenView.setAmount(parent.sheenAmount)
-            let t = min(max((Double(zoomScale) - 1.12) / 0.43, 0), 1)
+            let t = min(max((Double(liveZoom ?? zoomScale) - 1.12) / 0.43, 0), 1)
             let fade = 1 - t * t * (3 - 2 * t)
             let visible = parent.sheenEnabled && interactionEnabled
                 && parent.isSelectedPage && fade > 0.01
@@ -1759,22 +1764,79 @@ struct FilmStageView: UIViewRepresentable {
         /// grain cloud's camera is made of, so driving the
         /// cloud from them is a 1:1 lock, not a conversion.
         private func reportZoom() {
-            updateSheen()
-            guard let container, let imageView,
+            guard let imageView else { return }
+            reportZoom(zoom: zoomScale, center: imageView.center)
+        }
+
+        private func reportZoom(zoom: CGFloat, center: CGPoint) {
+            updateSheen(liveZoom: zoom)
+            guard let container,
                   fitSize.width > 0, fitSize.height > 0,
                   parent.onZoomChange != nil else { return }
             let local = CGPoint(
-                x: fitSize.width / 2 + (container.bounds.midX - imageView.center.x) / zoomScale,
-                y: fitSize.height / 2 + (container.bounds.midY - imageView.center.y) / zoomScale)
+                x: fitSize.width / 2 + (container.bounds.midX - center.x) / zoom,
+                y: fitSize.height / 2 + (container.bounds.midY - center.y) / zoom)
             let focus = CGPoint(x: local.x / fitSize.width,
                                 y: local.y / fitSize.height)
-            let mag = Double(zoomScale)
+            let mag = Double(zoom)
             guard abs(mag - lastReportedMagnification) > 0.0005
                     || abs(focus.x - lastReportedFocus.x) > 0.0005
                     || abs(focus.y - lastReportedFocus.y) > 0.0005 else { return }
             lastReportedMagnification = mag
             lastReportedFocus = focus
             parent.onZoomChange?(mag, focus)
+        }
+
+        // MARK: Animated-camera tracking
+
+        /// Programmatic zooms (double-tap in, double-tap out,
+        /// the pan/pinch release clamps) animate the image
+        /// view's transform and centre on the presentation
+        /// layer, while the model values - and the one
+        /// reportZoom they fire - jump straight to the
+        /// destination. The grain cloud, driven by the
+        /// reports, landed at the destination instantly and
+        /// sat there, separated from the still-travelling
+        /// print, for the whole bounce - and differently in
+        /// each direction, because zooming in crossfades the
+        /// cloud in over the transit while zooming out
+        /// removes it at the first frame. Every programmatic
+        /// camera animation now runs through here, and while
+        /// it runs a display link reports the PRESENTATION
+        /// camera every frame, so the cloud rides the same
+        /// spring as the print, in both directions.
+        private func animateCamera(duration: TimeInterval, damping: CGFloat,
+                                   _ animations: @escaping () -> Void) {
+            beginPresentationTracking()
+            UIView.animate(withDuration: duration, delay: 0,
+                           usingSpringWithDamping: damping,
+                           initialSpringVelocity: 0,
+                           animations: animations) { [weak self] _ in
+                self?.endPresentationTracking()
+                self?.reportZoom()
+            }
+        }
+
+        private func beginPresentationTracking() {
+            guard cameraDisplayLink == nil else { return }
+            let link = CADisplayLink(target: self,
+                                     selector: #selector(presentationTick))
+            link.add(to: .main, forMode: .common)
+            cameraDisplayLink = link
+        }
+
+        fileprivate func endPresentationTracking() {
+            cameraDisplayLink?.invalidate()
+            cameraDisplayLink = nil
+        }
+
+        @objc private func presentationTick() {
+            guard let imageView,
+                  let presentation = imageView.layer.presentation() else { return }
+            let t = presentation.transform
+            let zoom = CGFloat(sqrt(Double(t.m11 * t.m11 + t.m12 * t.m12)))
+            guard zoom > 0.001 else { return }
+            reportZoom(zoom: zoom, center: presentation.position)
         }
 
         // MARK: Zoom geometry
@@ -1819,9 +1881,7 @@ struct FilmStageView: UIViewRepresentable {
             center.x = min(max(center.x, mid.x - maxDX), mid.x + maxDX)
             center.y = min(max(center.y, mid.y - maxDY), mid.y + maxDY)
             if animated {
-                UIView.animate(withDuration: 0.3, delay: 0,
-                               usingSpringWithDamping: 0.85,
-                               initialSpringVelocity: 0) {
+                animateCamera(duration: 0.3, damping: 0.85) {
                     imageView.center = center
                 }
             } else {
@@ -1873,9 +1933,7 @@ struct FilmStageView: UIViewRepresentable {
             zoomScale = 1
             let mid = CGPoint(x: container.bounds.midX, y: container.bounds.midY)
             if animated {
-                UIView.animate(withDuration: 0.35, delay: 0,
-                               usingSpringWithDamping: 0.8,
-                               initialSpringVelocity: 0) {
+                animateCamera(duration: 0.35, damping: 0.8) {
                     imageView.transform = .identity
                     imageView.center = mid
                 }
@@ -1959,6 +2017,11 @@ struct FilmStageView: UIViewRepresentable {
 
             switch gesture.state {
             case .began:
+                // A live gesture takes the camera: any
+                // programmatic animation still in flight is
+                // superseded (its presentation reports would
+                // fight the gesture's own).
+                endPresentationTracking()
                 panStartCenter = imageView?.center ?? .zero
                 direction = .undetermined
                 didHaptic = false
@@ -2014,6 +2077,7 @@ struct FilmStageView: UIViewRepresentable {
             guard let view = gesture.view else { return }
             switch gesture.state {
             case .began:
+                endPresentationTracking()
                 pinchStartScale = zoomScale
                 pinchBeganAtFit = zoomScale <= 1.001
                 dismissScale = 1
@@ -2074,9 +2138,7 @@ struct FilmStageView: UIViewRepresentable {
             if isZoomed {
                 resetZoom(animated: true)
             } else {
-                UIView.animate(withDuration: 0.35, delay: 0,
-                               usingSpringWithDamping: 0.8,
-                               initialSpringVelocity: 0) { [weak self] in
+                animateCamera(duration: 0.35, damping: 0.8) { [weak self] in
                     self?.setZoom(2.5, anchoredAt: point)
                 }
             }
