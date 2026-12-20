@@ -1055,6 +1055,20 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             scheduleGaugeAutoClose()
             return
         }
+        // A strained over-pull released short of the
+        // snap springs back to its rest detent instead of
+        // taking momentum.
+        if let scrub = gaugeScrubValue {
+            let rest = gaugeIsAuto(kind)
+                ? gaugeRange(kind).lowerBound - gaugePerNotch(kind) * 7.2
+                : gaugeRange(kind).lowerBound
+            let strained = gaugeIsAuto(kind) ? scrub > rest + 0.0001 : scrub < rest - 0.0001
+            if strained {
+                springBackStrain(kind)
+                scheduleGaugeAutoClose()
+                return
+            }
+        }
         if !gaugeIsAuto(kind) {
             _ = startMomentum(kind, velocityY: velocityY)
         }
@@ -1168,23 +1182,30 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         let scale = (range.upperBound - range.lowerBound) / 160
         if gaugeDragStartAuto {
             if gaugeIsAuto(kind) {
-                if dy > 18 {
-                    // Cross over out of the A into the
+                if dy > 50 {
+                    // Pulled 50pt against the tension:
+                    // cross over out of the A into the
                     // manual gauge (animated), then keep
                     // adjusting in the same drag, rising
                     // from the minimum detent.
                     animateGaugeSwitch(kind, toAuto: false)
-                    let value = min(range.upperBound, max(range.lowerBound, range.lowerBound + (dy - 18) * scale))
+                    let value = min(range.upperBound, max(range.lowerBound, range.lowerBound + (dy - 50) * scale))
                     gaugeApply(kind, value)
                     gaugeScrubValue = value
                     gaugeLastNotch = notchIndex(kind, value)
+                } else if dy > 0 {
+                    // Straining out of Auto toward the
+                    // gauge: the stream follows the finger
+                    // under rubber-band tension, but the
+                    // mode holds until the pull crosses.
+                    gaugeScrubValue = (range.lowerBound - gaugePerNotch(kind) * 7.2) + Double(rubberBand(dy)) * scale
                 } else {
                     gaugeScrubValue = nil
                 }
             } else {
                 // Already crossed into the gauge in this
                 // drag - keep adjusting from the minimum.
-                let value = min(range.upperBound, max(range.lowerBound, range.lowerBound + (dy - 18) * scale))
+                let value = min(range.upperBound, max(range.lowerBound, range.lowerBound + (dy - 50) * scale))
                 gaugeApply(kind, value)
                 gaugeScrubValue = value
                 let notch = notchIndex(kind, value)
@@ -1210,16 +1231,22 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 } else {
                     gaugeScrubValue = nil
                 }
-            } else if gaugeDragStartValue <= range.lowerBound + gaugePerNotch(kind) * 0.5,
-                      raw < range.lowerBound - 10 * scale {
-                // The drag STARTED with the endpoint at
-                // the marker and kept pulling out of the
-                // gauge: the intentional switch into the
-                // fixed Auto option below (animated). A
-                // drag that started higher up just clamps
-                // at the endpoint - no switch.
-                animateGaugeSwitch(kind, toAuto: true)
-                gaugeScrubValue = nil
+            } else if raw < range.lowerBound {
+                // Past the end of the gauge: the value
+                // clamps at the minimum while the stream
+                // strains toward the A under rubber-band
+                // tension (a scoped exception to 1:1 -
+                // the tension IS the feeling of a boundary
+                // about to release). At 50pt of over-pull
+                // it snaps over into Auto.
+                let overPull = CGFloat(range.lowerBound - raw) / CGFloat(scale)
+                if overPull >= 50 {
+                    animateGaugeSwitch(kind, toAuto: true)
+                    gaugeScrubValue = nil
+                } else {
+                    gaugeApply(kind, range.lowerBound)
+                    gaugeScrubValue = range.lowerBound - Double(rubberBand(overPull)) * scale
+                }
             } else {
                 let value = min(range.upperBound, max(range.lowerBound, raw))
                 gaugeApply(kind, value)
@@ -1231,6 +1258,39 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     gaugeFeedback.prepare()
                 }
             }
+        }
+    }
+
+    /// Rubber-band resistance for over-pulls past a
+    /// gauge boundary: the stream keeps following the
+    /// finger, but with growing tension, so the boundary
+    /// feels strained before it releases (Jared,
+    /// 2026-12-19 - a deliberate, scoped exception to
+    /// 1:1 tracking, only inside the over-pull zone).
+    /// Input and output in points of stream travel.
+    private func rubberBand(_ pull: CGFloat) -> CGFloat {
+        let dimension: CGFloat = 100
+        return (1 - 1 / (pull * 0.55 / dimension + 1)) * dimension
+    }
+
+    /// Spring the display back to its rest detent after
+    /// a strained over-pull is released short of the
+    /// snap - the release half of tension-and-release.
+    private func springBackStrain(_ kind: GaugeKind) {
+        guard let scrub = gaugeScrubValue else { return }
+        let rest = gaugeIsAuto(kind)
+            ? gaugeRange(kind).lowerBound - gaugePerNotch(kind) * 7.2
+            : gaugeRange(kind).lowerBound
+        let token = UUID()
+        gaugeMomentumToken = token
+        gaugeMomentumValue = scrub
+        gaugeScrubValue = nil
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.78)) {
+            gaugeMomentumValue = rest
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            guard gaugeMomentumToken == token, activeGauge == kind else { return }
+            gaugeMomentumValue = nil
         }
     }
 
