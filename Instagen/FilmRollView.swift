@@ -417,18 +417,35 @@ private struct FilmShotCell: View {
             case .queued:
                 stateBadge(icon: "clock", text: "Queued")
             case .developing(let progress):
-                VStack(alignment: .leading, spacing: 3) {
-                    ProgressView(value: progress)
-                        .tint(.white)
-                    HStack(spacing: 4) {
-                        Image(systemName: "flask")
-                        Text("Developing \(Int(progress * 100))%")
-                        if let started = shot.developmentStartedAt {
-                            ElapsedLabel(since: started)
-                        }
+                // The developing strip, cleaned up (Jared,
+                // 2026-12-20): no flask icon, no linear bar,
+                // no wrapping "Developing" word. A radial
+                // ring carries the progress and animates as
+                // it fills, the percentage sits beside it,
+                // and the elapsed time stays for now, pinned
+                // to the right.
+                HStack(spacing: 5) {
+                    ZStack {
+                        Circle()
+                            .stroke(Color.white.opacity(0.3), lineWidth: 2.5)
+                        Circle()
+                            .trim(from: 0, to: max(0, min(1, progress)))
+                            .stroke(Color.white,
+                                    style: StrokeStyle(lineWidth: 2.5,
+                                                       lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                            .animation(.linear(duration: 0.3), value: progress)
                     }
-                    .font(.caption2.weight(.semibold))
+                    .frame(width: 15, height: 15)
+                    Text("\(Int(progress * 100))%")
+                        .monospacedDigit()
+                    Spacer(minLength: 4)
+                    if let started = shot.developmentStartedAt {
+                        ElapsedLabel(since: started)
+                    }
                 }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.white)
                 .padding(6)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.black.opacity(0.55))
