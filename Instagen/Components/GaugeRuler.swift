@@ -33,6 +33,12 @@ struct GaugeRuler: View {
     /// Whether Auto is the control's current mode (the A
     /// draws in the picker's amber).
     var isAuto: Bool = false
+    /// Optional per-detent tint: given a detent's value,
+    /// return the colour that detent draws in (the
+    /// white-balance gauge tints each line with the
+    /// colour temperature it stands for). Nil keeps the
+    /// zoom ruler's greys.
+    var detentTint: ((Double) -> Color)? = nil
 
     // The zoom ruler's geometry and greys, carried over.
     private let notchThickness: CGFloat = 2.5
@@ -99,7 +105,26 @@ struct GaugeRuler: View {
                     let rect = CGRect(x: size.width / 2 - length / 2, y: y - notchThickness / 2,
                                       width: length, height: notchThickness)
                     let path = Path(roundedRect: rect, cornerRadius: notchThickness / 2)
-                    context.fill(path, with: .color(Color(white: white).opacity(alpha)))
+                    if let detentTint {
+                        // Tinted detents: the tint IS the
+                        // colour; the grey brightness ladder
+                        // becomes a strength ladder (normal
+                        // detents quieter, majors stronger,
+                        // the centre/pop at full strength).
+                        let strength: CGFloat
+                        if i == centerIdx {
+                            strength = 1
+                        } else if let popTime = notchPopTimes[i] {
+                            let t = min(1, CGFloat((drawTime - popTime) / popDuration))
+                            strength = 1 + ((isMajor ? 0.95 : 0.55) - 1) * t
+                        } else {
+                            strength = isMajor ? 0.95 : 0.55
+                        }
+                        let detentValue = range.lowerBound + Double(i) * perNotch
+                        context.fill(path, with: .color(detentTint(detentValue).opacity(alpha * strength)))
+                    } else {
+                        context.fill(path, with: .color(Color(white: white).opacity(alpha)))
+                    }
                 }
 
                 // The Auto detent: an A in the stream at
@@ -152,5 +177,38 @@ struct GaugeRuler: View {
         .onAppear {
             lastCenterNotch = Int(((value - range.lowerBound) / perNotch).rounded())
         }
+    }
+}
+
+/// The blue-white-orange colour temperature scale: the
+/// colour of light at a given Kelvin, by the standard
+/// Tanner Helland approximation. 2500K is candle-warm
+/// orange, ~5500K is neutral daylight white, 8000K is
+/// cool blue shade.
+enum KelvinScale {
+    static func color(_ kelvin: Double) -> Color {
+        let t = min(40000, max(1000, kelvin)) / 100
+        let red: Double
+        let green: Double
+        let blue: Double
+        if t <= 66 {
+            red = 255
+            green = 99.4708025861 * log(t) - 161.1195681661
+        } else {
+            red = 329.698727446 * pow(t - 60, -0.1332047592)
+            green = 288.1221695283 * pow(t - 60, -0.0755148492)
+        }
+        if t >= 66 {
+            blue = 255
+        } else if t <= 19 {
+            blue = 0
+        } else {
+            blue = 138.5177312231 * log(t - 10) - 305.0447927307
+        }
+        return Color(
+            red: min(255, max(0, red)) / 255,
+            green: min(255, max(0, green)) / 255,
+            blue: min(255, max(0, blue)) / 255
+        )
     }
 }

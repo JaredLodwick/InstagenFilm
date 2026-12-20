@@ -1539,7 +1539,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     majorEvery: gaugeMajorEvery(kind),
                     dimmed: false,
                     autoDetentGap: 7.2,
-                    isAuto: gaugeIsAuto(kind)
+                    isAuto: gaugeIsAuto(kind),
+                    detentTint: kind == .whiteBalance ? { KelvinScale.color($0) } : nil
                 )
                 .frame(width: 32, height: rulerLength)
                 // The A itself is drawn inside the ruler's
