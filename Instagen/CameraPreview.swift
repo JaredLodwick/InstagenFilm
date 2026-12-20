@@ -309,12 +309,6 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// (PHASE3-NOTES §3).
     @State private var showFilmRoll: Bool = false
 
-    /// Manual controls panel visibility (the "M" button in
-    /// the preview controls row).
-    /// Which manual section's panel is open, if any - one
-    /// per stack button (exposure / focus / white balance).
-    @State private var manualSection: ManualPanelSection? = nil
-
     /// The tap-to-focus reticle, in the viewfinder stack's
     /// own coordinates: where it sits, whether it is a lock
     /// (persists, amber) or a plain tap (fades), and a token
@@ -339,16 +333,35 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // thirds, 2 = golden ratio. Cycled by the grid button in
     // the viewfinder's control row; persists across launches.
     @AppStorage("settings.captureGrid") private var captureGrid: Int = 0
-    // The grid option gauge (press-drag on the grid button,
-    // Jared 2026-12-19): while the drag runs, the matte's
-    // left edge grows its notch at vertical centre - the
-    // zoom ruler's treatment, rotated - with the two style
-    // glyphs inside it, and the drag scrubs the selection
-    // vertically. Transient - the selection itself lives in
-    // captureGrid above.
-    @State private var gridGaugeActive = false
-    @State private var gridDragStart = 0
-    @State private var gridSelectionFeedback = UISelectionFeedbackGenerator()
+    // The viewfinder gauges (Jared, 2026-12-19): the
+    // matte's left edge grows its notch at vertical centre -
+    // the zoom ruler's frame treatment, rotated - and hosts
+    // one gauge at a time: the grid picker, or a manual
+    // control (exposure, focus, white balance) with an Auto
+    // step and the zoom ruler reborn as its manual slider.
+    // A gauge opens by press-drag (scrubs; closes on
+    // release), or by press-hold / a manual button's tap
+    // (pins open until a choice is tapped or the viewfinder
+    // dismisses it).
+    /// Which control the left-edge notch gauge is showing.
+    enum GaugeKind {
+        case grid, exposure, focus, whiteBalance
+    }
+    @State private var activeGauge: GaugeKind? = nil
+    @State private var lastGaugeKind: GaugeKind = .grid
+    @State private var gaugePinned = false
+    @State private var gaugeFeedback = UISelectionFeedbackGenerator()
+    // Scrub captures, taken when a drag starts.
+    @State private var gaugeDragStartGrid = 0
+    @State private var gaugeDragStartValue = 0.0
+    @State private var gaugeDragStartAuto = true
+    @State private var gaugeDragCaptured = false
+    @State private var gaugeLastNotch = Int.min
+    // The live scrubbed value of a slider gauge, in ruler
+    // units; nil while the scrub sits in the Auto step (or
+    // no scrub is running) - the ruler then shows the
+    // camera's own stored value.
+    @State private var gaugeScrubValue: Double? = nil
 
     /// Live histogram in the viewfinder: the raw feed's RGB
     /// distribution (not the print preview's) - the exposure
@@ -431,11 +444,11 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     @State private var isZoomSliderVisible: Bool = false
     @State private var isZoomNotchDepthExpanded: Bool = false
     @State private var isZoomNotchWidthExpanded: Bool = false
-    // The left-edge notch that seats the side controls'
-    // option gauge (the grid picker first): same two-phase
-    // grow as the zoom notch - depth, then width.
-    @State private var isGridNotchDepthExpanded: Bool = false
-    @State private var isGridNotchWidthExpanded: Bool = false
+    // The left-edge notch that seats the viewfinder
+    // gauges: same two-phase grow as the zoom notch -
+    // depth, then width.
+    @State private var isGaugeNotchDepthExpanded: Bool = false
+    @State private var isGaugeNotchWidthExpanded: Bool = false
     @State private var zoomButtonCenterY: CGFloat = 0
     @State private var styleMenuProgress: CGFloat = 0
 
@@ -468,6 +481,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 }
                 showFilmRoll = true
             }, onTap: {
+                if gaugePinned { closeGauge() }
                 if isZoomSliderExpanded {
                     zoomCloseTimer?.cancel()
                     zoomCloseTimer = nil
@@ -476,6 +490,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     }
                 }
             }, onFocusTap: { devicePoint, viewPoint in
+                if gaugePinned { closeGauge() }
                 // A fresh tap releases a lock before re-aiming.
                 if camera.focusExposureLocked {
                     camera.unlockFocusAndExposure()
@@ -564,7 +579,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             // A camera switch resets the device to auto
             // everything; the manual state follows it.
             camera.resetManualControls()
-            manualSection = nil
+            activeGauge = nil
+            gaugePinned = false
             reticlePoint = nil
             reticleLocked = false
         }
@@ -642,8 +658,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         .animation(styleMenuAnimation, value: styleMenuProgress)
         .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isZoomNotchDepthExpanded)
         .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isZoomNotchWidthExpanded)
-        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isGridNotchDepthExpanded)
-        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isGridNotchWidthExpanded)
+        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isGaugeNotchDepthExpanded)
+        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isGaugeNotchWidthExpanded)
         .onChange(of: isZoomSliderExpanded) { _, expanded in
             if expanded {
                 isZoomSliderVisible = true
@@ -666,21 +682,21 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 }
             }
         }
-        .onChange(of: gridGaugeActive) { _, active in
-            if active {
+        .onChange(of: activeGauge) { _, kind in
+            if kind != nil {
                 // Open: depth first, width spreads slightly
                 // after - the zoom notch's choreography.
-                isGridNotchDepthExpanded = true
+                isGaugeNotchDepthExpanded = true
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-                    isGridNotchWidthExpanded = true
+                    isGaugeNotchWidthExpanded = true
                 }
             } else {
                 // Close: depth, then width.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-                    isGridNotchDepthExpanded = false
+                    isGaugeNotchDepthExpanded = false
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
-                    isGridNotchWidthExpanded = false
+                    isGaugeNotchWidthExpanded = false
                 }
             }
         }
@@ -759,58 +775,26 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     @ViewBuilder
     private func previewControlsOverlay(width: CGFloat, height: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat) -> some View {
         VStack(spacing: 8) {
-                // Manual exposure: opens the panel on the
-                // exposure section. Lit while exposure is
-                // manual or its section is open.
-                GlassCircleButton(size: 44) {
-                    let generator = UIImpactFeedbackGenerator(style: .medium)
-                    generator.prepare()
-                    generator.impactOccurred()
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        manualSection = manualSection == .exposure ? nil : .exposure
-                    }
-                } label: {
-                    Image(systemName: "camera.aperture")
-                        .symbolRenderingMode(.hierarchical)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .opacity(camera.manualExposureEnabled || manualSection == .exposure ? 1 : 0.5)
-                }
-                .accessibilityLabel("Exposure controls")
-                // Manual focus: opens the panel on the focus
-                // section.
-                GlassCircleButton(size: 44) {
-                    let generator = UIImpactFeedbackGenerator(style: .medium)
-                    generator.prepare()
-                    generator.impactOccurred()
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        manualSection = manualSection == .focus ? nil : .focus
-                    }
-                } label: {
-                    Image(systemName: "focus")
-                        .symbolRenderingMode(.hierarchical)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .opacity(camera.manualFocusEnabled || manualSection == .focus ? 1 : 0.5)
-                }
-                .accessibilityLabel("Focus controls")
-                // Manual white balance: opens the panel on
-                // the white balance section.
-                GlassCircleButton(size: 44) {
-                    let generator = UIImpactFeedbackGenerator(style: .medium)
-                    generator.prepare()
-                    generator.impactOccurred()
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        manualSection = manualSection == .whiteBalance ? nil : .whiteBalance
-                    }
-                } label: {
-                    Image(systemName: "thermometer.sun")
-                        .symbolRenderingMode(.hierarchical)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .opacity(camera.manualWBEnabled || manualSection == .whiteBalance ? 1 : 0.5)
-                }
-                .accessibilityLabel("White balance controls")
+                // Manual exposure: its gauge is the
+                // shutter ruler with an Auto step below it.
+                // Lit while exposure is manual or its gauge
+                // is open.
+                gaugeButton(kind: .exposure, systemImage: "camera.aperture",
+                            lit: camera.manualExposureEnabled || activeGauge == .exposure,
+                            label: "Exposure controls")
+                // Manual focus: its gauge is the lens
+                // ruler with an Auto step. Lit while focus
+                // is manual or its gauge is open.
+                gaugeButton(kind: .focus, systemImage: "focus",
+                            lit: camera.manualFocusEnabled || activeGauge == .focus,
+                            label: "Focus controls")
+                // Manual white balance: its gauge is the
+                // temperature ruler with an Auto step. Lit
+                // while white balance is manual or its
+                // gauge is open.
+                gaugeButton(kind: .whiteBalance, systemImage: "thermometer.sun",
+                            lit: camera.manualWBEnabled || activeGauge == .whiteBalance,
+                            label: "White balance controls")
                 // Capture grid: a multi-select, not a toggle.
                 // The button shows the active style's own
                 // glyph (dimmed empty outline when off) and
@@ -825,7 +809,10 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 // about 64pt per step across off / thirds /
                 // golden (down = next style), the grid itself
                 // updating live; releasing closes the notch
-                // with the selection standing. Gesture-driven
+                // with the selection standing. Press and hold
+                // instead pins the notch open - tap a glyph
+                // to pick, or tap the viewfinder to dismiss.
+                // Gesture-driven
                 // rather than a Button: a Button's own press
                 // handling swallows long-press gestures
                 // entirely (on-device, 2026-12-19).
@@ -846,23 +833,19 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 .gesture(
                     DragGesture(minimumDistance: 12)
                         .onChanged { value in
-                            if !gridGaugeActive {
-                                gridGaugeActive = true
-                                gridDragStart = captureGrid
-                                gridSelectionFeedback.prepare()
-                            }
-                            let position = CGFloat(gridDragStart) + value.translation.height / 64
-                            let scrubbed = min(2, max(0, Int(position.rounded())))
-                            if scrubbed != captureGrid {
-                                captureGrid = scrubbed
-                                gridSelectionFeedback.selectionChanged()
-                                gridSelectionFeedback.prepare()
-                            }
+                            if activeGauge != .grid { openGauge(.grid, pinned: false) }
+                            if !gaugeDragCaptured { beginGaugeDrag(.grid) }
+                            scrubGauge(.grid, translationHeight: value.translation.height)
                         }
+                        .onEnded { _ in endGaugeDrag() }
+                )
+                .simultaneousGesture(
+                    LongPressGesture(minimumDuration: 0.3)
                         .onEnded { _ in
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-                                gridGaugeActive = false
-                            }
+                            let generator = UIImpactFeedbackGenerator(style: .medium)
+                            generator.prepare()
+                            generator.impactOccurred()
+                            openGauge(.grid, pinned: true)
                         }
                 )
                 .accessibilityElement(children: .ignore)
@@ -912,13 +895,15 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         .frame(width: width, height: viewFinderHeight, alignment: .leading)
         .frame(width: width, height: height, alignment: .top)
         .offset(y: viewFinderTop)
-        // The stack also fades while the grid gauge's notch
-        // is open (its glyphs take the buttons' place on the
-        // left edge) - opacity only there: the press-drag
-        // driving the gauge is in flight on the grid button,
-        // so its hit testing must stay live.
-        .opacity(camera.isRecordingVideo || isZoomSliderExpanded || gridGaugeActive ? 0 : 1)
-        .allowsHitTesting(!camera.isRecordingVideo && !isZoomSliderExpanded)
+        // The stack also fades while a gauge's notch is
+        // open (the gauge's contents take the buttons' place
+        // on the left edge). Hit testing stays live during a
+        // press-drag - the drag driving the gauge is in
+        // flight on its button - and only drops when a
+        // gauge is pinned open, so the pinned gauge's own
+        // taps (and the viewfinder's) are the way out.
+        .opacity(camera.isRecordingVideo || isZoomSliderExpanded || activeGauge != nil ? 0 : 1)
+        .allowsHitTesting(!camera.isRecordingVideo && !isZoomSliderExpanded && !gaugePinned)
         .animation(.easeInOut(duration: 0.2), value: isZoomSliderExpanded)
         .zIndex(7)
     }
@@ -933,6 +918,329 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             .foregroundStyle(captureGrid == style ? Color.orange : Color.white.opacity(0.85))
             .frame(width: 44, height: 44)
             .animation(.spring(response: 0.25, dampingFraction: 0.8), value: captureGrid)
+            .onTapGesture {
+                if gaugePinned {
+                    captureGrid = style
+                    closeGauge()
+                }
+            }
+    }
+
+    // MARK: - Gauge plumbing
+
+    private func openGauge(_ kind: GaugeKind, pinned: Bool) {
+        lastGaugeKind = kind
+        gaugePinned = pinned
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+            activeGauge = kind
+        }
+    }
+
+    private func closeGauge() {
+        gaugePinned = false
+        gaugeScrubValue = nil
+        gaugeDragCaptured = false
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+            activeGauge = nil
+        }
+    }
+
+    private func beginGaugeDrag(_ kind: GaugeKind) {
+        gaugeDragStartGrid = captureGrid
+        gaugeDragStartValue = gaugeValue(kind)
+        gaugeDragStartAuto = gaugeIsAuto(kind)
+        gaugeLastNotch = notchIndex(kind, gaugeDragStartValue)
+        gaugeDragCaptured = true
+        gaugeFeedback.prepare()
+    }
+
+    private func endGaugeDrag() {
+        gaugeDragCaptured = false
+        gaugeScrubValue = nil
+        if !gaugePinned {
+            closeGauge()
+        }
+    }
+
+    /// Scrub the open gauge. translationHeight is the
+    /// drag's vertical travel (down positive); slider gauges
+    /// read up as increase, with the Auto step one detent
+    /// below the range minimum.
+    private func scrubGauge(_ kind: GaugeKind, translationHeight: CGFloat) {
+        if kind == .grid {
+            let position = CGFloat(gaugeDragStartGrid) + translationHeight / 64
+            let scrubbed = min(2, max(0, Int(position.rounded())))
+            if scrubbed != captureGrid {
+                captureGrid = scrubbed
+                gaugeFeedback.selectionChanged()
+                gaugeFeedback.prepare()
+            }
+            return
+        }
+        let dy = -translationHeight
+        let range = gaugeRange(kind)
+        let scale = (range.upperBound - range.lowerBound) / 160
+        if gaugeDragStartAuto {
+            if dy > 24 {
+                // Crossed up into the manual slider: switch
+                // to manual and set the value from here.
+                let value = min(range.upperBound, max(range.lowerBound, gaugeDragStartValue + (dy - 24) * scale))
+                gaugeSetAuto(kind, false)
+                gaugeApply(kind, value)
+                gaugeScrubValue = value
+                gaugeLastNotch = notchIndex(kind, value)
+                gaugeFeedback.selectionChanged()
+                gaugeFeedback.prepare()
+            } else {
+                gaugeScrubValue = nil
+            }
+        } else {
+            let raw = gaugeDragStartValue + dy * scale
+            if raw < range.lowerBound - 24 * scale {
+                // Scrubbed down past the minimum into the
+                // Auto step.
+                if !gaugeIsAuto(kind) {
+                    gaugeSetAuto(kind, true)
+                    gaugeFeedback.selectionChanged()
+                    gaugeFeedback.prepare()
+                }
+                gaugeScrubValue = nil
+            } else {
+                let value = min(range.upperBound, max(range.lowerBound, raw))
+                gaugeApply(kind, value)
+                gaugeScrubValue = value
+                let notch = notchIndex(kind, value)
+                if notch != gaugeLastNotch {
+                    gaugeLastNotch = notch
+                    gaugeFeedback.selectionChanged()
+                    gaugeFeedback.prepare()
+                }
+            }
+        }
+    }
+
+    private func notchIndex(_ kind: GaugeKind, _ value: Double) -> Int {
+        Int(((value - gaugeRange(kind).lowerBound) / gaugePerNotch(kind)).rounded())
+    }
+
+    private func gaugeIsAuto(_ kind: GaugeKind) -> Bool {
+        switch kind {
+        case .exposure: return !camera.manualExposureEnabled
+        case .focus: return !camera.manualFocusEnabled
+        case .whiteBalance: return !camera.manualWBEnabled
+        case .grid: return captureGrid == 0
+        }
+    }
+
+    /// The control's value in ruler units: log2 seconds
+    /// for the shutter, lens position for focus, Kelvin
+    /// for white balance.
+    private func gaugeValue(_ kind: GaugeKind) -> Double {
+        switch kind {
+        case .exposure: return log2(max(camera.manualShutterSeconds, 0.0001))
+        case .focus: return Double(camera.manualLensPosition)
+        case .whiteBalance: return Double(camera.wbTemperature)
+        case .grid: return Double(captureGrid)
+        }
+    }
+
+    private func gaugeRange(_ kind: GaugeKind) -> ClosedRange<Double> {
+        switch kind {
+        case .exposure: return log2(camera.manualShutterRange.lowerBound)...log2(camera.manualShutterRange.upperBound)
+        case .focus: return 0...1
+        case .whiteBalance: return 2500...8000
+        case .grid: return 0...2
+        }
+    }
+
+    private func gaugePerNotch(_ kind: GaugeKind) -> Double {
+        switch kind {
+        case .exposure: return 1.0 / 3.0   // third-stops
+        case .focus: return 0.05
+        case .whiteBalance: return 50      // Kelvin
+        case .grid: return 1
+        }
+    }
+
+    private func gaugeMajorEvery(_ kind: GaugeKind) -> Int {
+        switch kind {
+        case .exposure: return 3           // full stops
+        case .focus: return 4
+        case .whiteBalance: return 10      // 500K
+        case .grid: return 1
+        }
+    }
+
+    private func gaugeSetAuto(_ kind: GaugeKind, _ auto: Bool) {
+        switch kind {
+        case .exposure: camera.setManualExposureEnabled(!auto)
+        case .focus: camera.setManualFocusEnabled(!auto)
+        case .whiteBalance: camera.setManualWBEnabled(!auto)
+        case .grid: break
+        }
+    }
+
+    private func gaugeApply(_ kind: GaugeKind, _ value: Double) {
+        switch kind {
+        case .exposure:
+            camera.manualShutterSeconds = pow(2.0, value)
+            camera.applyManualExposure()
+        case .focus:
+            camera.manualLensPosition = Float(value)
+            camera.applyManualFocus()
+        case .whiteBalance:
+            camera.wbTemperature = Float((value / 50).rounded() * 50)
+            camera.applyManualWB()
+        case .grid: break
+        }
+    }
+
+    private func gaugeLabel(_ kind: GaugeKind) -> String {
+        switch kind {
+        case .grid:
+            return captureGrid == 1 ? "Rule of thirds"
+                : captureGrid == 2 ? "Golden ratio"
+                : "No grid"
+        case .exposure:
+            return gaugeIsAuto(kind) ? "Auto" : shutterText(camera.manualShutterSeconds)
+        case .focus:
+            return gaugeIsAuto(kind) ? "Auto" : lensText(camera.manualLensPosition)
+        case .whiteBalance:
+            return gaugeIsAuto(kind) ? "Auto" : "\(Int(camera.wbTemperature.rounded()))K"
+        }
+    }
+
+    private func shutterText(_ seconds: Double) -> String {
+        if seconds >= 1 { return String(format: "%.1f\"", seconds) }
+        let denominator = (1.0 / seconds).rounded()
+        return "1/\(Int(denominator))"
+    }
+
+    private func lensText(_ position: Float) -> String {
+        if position <= 0.02 { return "Closest" }
+        if position >= 0.98 { return "Infinity" }
+        return "\(Int((position * 100).rounded()))%"
+    }
+
+    // A manual control's stack button, gesture-driven like
+    // the grid button (a Button's press handling swallows
+    // the gestures): tap or press-hold pins its gauge open
+    // in the notch; press-drag scrubs it and closes on
+    // release.
+    @ViewBuilder
+    private func gaugeButton(kind: GaugeKind, systemImage: String, lit: Bool, label: String) -> some View {
+        GlassContainer(in: Circle(), level: .clear) {
+            Image(systemName: systemImage)
+                .symbolRenderingMode(.hierarchical)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.primary)
+                .opacity(lit ? 1 : 0.5)
+                .frame(width: 44, height: 44)
+        }
+        .frame(width: 44, height: 44)
+        .contentShape(Circle())
+        .onTapGesture {
+            let generator = UIImpactFeedbackGenerator(style: .medium)
+            generator.prepare()
+            generator.impactOccurred()
+            openGauge(kind, pinned: true)
+        }
+        .gesture(
+            DragGesture(minimumDistance: 12)
+                .onChanged { value in
+                    if activeGauge != kind { openGauge(kind, pinned: false) }
+                    if !gaugeDragCaptured { beginGaugeDrag(kind) }
+                    scrubGauge(kind, translationHeight: value.translation.height)
+                }
+                .onEnded { _ in endGaugeDrag() }
+        )
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.3)
+                .onEnded { _ in
+                    let generator = UIImpactFeedbackGenerator(style: .medium)
+                    generator.prepare()
+                    generator.impactOccurred()
+                    openGauge(kind, pinned: true)
+                }
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(label)
+    }
+
+    // The open gauge's contents, seated in the left-edge
+    // notch (the notch itself is drawn by
+    // viewFinderCutoutOverlay): for the grid, the two style
+    // glyphs; for a manual control, the ruler with the Auto
+    // step (an A) below it. The selection's name, or the
+    // control's live value, rides just right of the notch.
+    @ViewBuilder
+    private func gaugeContents(kind: GaugeKind, viewFinderTop: CGFloat, viewFinderHeight: CGFloat) -> some View {
+        let centerY = viewFinderTop + viewFinderHeight / 2
+        if kind == .grid {
+            VStack(spacing: 8) {
+                gridGaugeGlyph(style: 1)
+                gridGaugeGlyph(style: 2)
+            }
+            .position(x: 24, y: centerY)
+            .zIndex(6)
+            .allowsHitTesting(gaugePinned)
+            .transition(.opacity)
+        } else {
+            VStack(spacing: 8) {
+                GaugeRuler(
+                    value: gaugeScrubValue ?? gaugeValue(kind),
+                    range: gaugeRange(kind),
+                    perNotch: gaugePerNotch(kind),
+                    majorEvery: gaugeMajorEvery(kind),
+                    dimmed: gaugeIsAuto(kind)
+                )
+                .frame(width: 48, height: 168)
+                // The Auto step: an A below the ruler, in
+                // the picker's amber while auto is the
+                // control's mode.
+                Text("A")
+                    .font(.system(size: 17, weight: .bold, design: .rounded))
+                    .foregroundStyle(gaugeIsAuto(kind) ? Color.orange : Color.white.opacity(0.85))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+                    .onTapGesture {
+                        if gaugePinned {
+                            gaugeSetAuto(kind, true)
+                            closeGauge()
+                        }
+                    }
+            }
+            .position(x: 24, y: centerY)
+            .zIndex(6)
+            .allowsHitTesting(gaugePinned)
+            .transition(.opacity)
+            // While pinned, the ruler itself is draggable:
+            // scrub, release, and the gauge closes on the
+            // value.
+            .gesture(
+                DragGesture(minimumDistance: 4)
+                    .onChanged { value in
+                        if !gaugeDragCaptured { beginGaugeDrag(kind) }
+                        scrubGauge(kind, translationHeight: value.translation.height)
+                    }
+                    .onEnded { _ in
+                        gaugeDragCaptured = false
+                        gaugeScrubValue = nil
+                        closeGauge()
+                    }
+            )
+        }
+
+        Text(gaugeLabel(kind))
+            .font(.system(size: 16, weight: .bold, design: .rounded))
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.45), radius: 3, x: 0, y: 1)
+            .frame(width: 180, alignment: .leading)
+            .position(x: 60 + 90, y: kind == .grid ? centerY : centerY - 26)
+            .zIndex(6)
+            .allowsHitTesting(false)
+            .transition(.opacity)
     }
 
     // The PRINT PREVIEW badge that used to pin to the
@@ -1323,9 +1631,9 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 notchWidthFraction: 0.80,
                 outerHalfWidth: isZoomNotchWidthExpanded ? 155 : 20,
                 innerHalfWidth: isZoomNotchWidthExpanded ? 90 : 5,
-                leftNotchDepth: isGridNotchDepthExpanded ? 48 : 0,
-                leftOuterHalfHeight: isGridNotchWidthExpanded ? 110 : 20,
-                leftInnerHalfHeight: isGridNotchWidthExpanded ? 58 : 5
+                leftNotchDepth: isGaugeNotchDepthExpanded ? 48 : 0,
+                leftOuterHalfHeight: isGaugeNotchWidthExpanded ? (lastGaugeKind == .grid ? 110 : 168) : 20,
+                leftInnerHalfHeight: isGaugeNotchWidthExpanded ? (lastGaugeKind == .grid ? 58 : 116) : 5
             )
 
             viewFinderGuideOverlay(
@@ -1378,38 +1686,10 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     .zIndex(5)
             }
 
-            // The grid option gauge's contents, seated in
-            // the left-edge notch the matte grows while the
-            // grid button is press-dragged (the notch itself
-            // is drawn by viewFinderCutoutOverlay): the two
-            // style glyphs stacked at the viewfinder's
-            // vertical centre, the selected one in the
-            // picker's amber, and the selection's name just
-            // right of the notch, the way the zoom label
-            // rides its
-            // ruler. Display only - the button's drag drives
-            // the selection.
-            if gridGaugeActive {
-                VStack(spacing: 8) {
-                    gridGaugeGlyph(style: 1)
-                    gridGaugeGlyph(style: 2)
-                }
-                .position(x: 24, y: viewFinderTop + viewFinderHeight / 2)
-                .zIndex(6)
-                .allowsHitTesting(false)
-                .transition(.opacity)
-
-                Text(captureGrid == 1 ? "Rule of thirds"
-                     : captureGrid == 2 ? "Golden ratio"
-                     : "No grid")
-                    .font(.system(size: 16, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.45), radius: 3, x: 0, y: 1)
-                    .frame(width: 180, alignment: .leading)
-                    .position(x: 60 + 90, y: viewFinderTop + viewFinderHeight / 2)
-                    .zIndex(6)
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
+            // The open gauge's contents, seated in the
+            // left-edge notch.
+            if let kind = activeGauge {
+                gaugeContents(kind: kind, viewFinderTop: viewFinderTop, viewFinderHeight: viewFinderHeight)
             }
 
             previewControlsOverlay(
@@ -1418,23 +1698,6 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 viewFinderTop: viewFinderTop,
                 viewFinderHeight: viewFinderHeight
             )
-
-            // The manual controls panel, docked over the
-            // viewfinder's lower edge while open.
-            // The open manual section's panel, docked over
-            // the viewfinder's lower edge and shifted right
-            // of the tool stack so it never hides under it.
-            if let section = manualSection {
-                ManualControlsPanel(camera: camera, section: section) {
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        manualSection = nil
-                    }
-                }
-                .frame(width: width - 68)
-                .position(x: 68 + (width - 68) / 2, y: viewFinderTop + viewFinderHeight - 92)
-                .zIndex(4)
-                .transition(.opacity)
-            }
 
             topToolbar(
                 width: width,
