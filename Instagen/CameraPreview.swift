@@ -998,11 +998,24 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// live scrub value, or the camera's stored manual
     /// value.
     private func gaugeTargetValue(_ kind: GaugeKind) -> Double {
-        if let momentum = gaugeMomentumValue { return momentum }
-        if gaugeIsAuto(kind) {
-            return gaugeRange(kind).lowerBound - gaugePerNotch(kind) * 7.2
+        let range = gaugeRange(kind)
+        let floor = range.lowerBound - gaugePerNotch(kind) * 7.2
+        let resolved: Double
+        if let momentum = gaugeMomentumValue {
+            resolved = momentum
+        } else if let scrub = gaugeScrubValue {
+            resolved = scrub
+        } else if gaugeIsAuto(kind) {
+            resolved = floor
+        } else {
+            resolved = gaugeValue(kind)
         }
-        return gaugeScrubValue ?? gaugeValue(kind)
+        // Nothing non-finite or out of bounds ever reaches
+        // the ruler: a runaway value here is what let a
+        // gauge scroll "to infinity" and lag (Jared,
+        // 2026-12-19).
+        guard resolved.isFinite else { return gaugeValue(kind).isFinite ? gaugeValue(kind) : range.lowerBound }
+        return min(range.upperBound, max(floor, resolved))
     }
 
     private func closeGauge() {
@@ -1141,6 +1154,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// Returns false when the flick was too slow to
     /// bother.
     private func startMomentum(_ kind: GaugeKind, velocityY: CGFloat) -> Bool {
+        guard velocityY.isFinite, gaugeValue(kind).isFinite else { return false }
         let range = gaugeRange(kind)
         let perNotch = gaugePerNotch(kind)
         let scale = gaugeScale(kind)
@@ -1180,6 +1194,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// 2026-12-19), with the Auto step one detent past the
     /// range minimum.
     private func scrubGauge(_ kind: GaugeKind, translationHeight: CGFloat) {
+        guard translationHeight.isFinite else { return }
         // Any scrub movement is an interaction - the
         // idle auto-close re-arms.
         scheduleGaugeAutoClose()
@@ -1400,15 +1415,21 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     }
 
     private func gaugeApply(_ kind: GaugeKind, _ value: Double) {
+        // The choke point: nothing non-finite and nothing
+        // outside the gauge's own range ever reaches the
+        // camera, whatever path produced the value.
+        guard value.isFinite else { return }
+        let range = gaugeRange(kind)
+        let clamped = min(range.upperBound, max(range.lowerBound, value))
         switch kind {
         case .exposure:
-            camera.manualShutterSeconds = pow(2.0, value)
+            camera.manualShutterSeconds = pow(2.0, clamped)
             camera.applyManualExposure()
         case .focus:
-            camera.manualLensPosition = Float(value)
+            camera.manualLensPosition = Float(clamped)
             camera.applyManualFocus()
         case .whiteBalance:
-            camera.wbTemperature = Float((value / 50).rounded() * 50)
+            camera.wbTemperature = Float((clamped / 50).rounded() * 50)
             camera.applyManualWB()
         case .grid: break
         }
@@ -1425,11 +1446,15 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         case .focus:
             return gaugeIsAuto(kind) ? "Auto" : lensText(camera.manualLensPosition)
         case .whiteBalance:
-            return gaugeIsAuto(kind) ? "Auto" : "\(Int(camera.wbTemperature.rounded()))K"
+            if gaugeIsAuto(kind) { return "Auto" }
+            let range = gaugeRange(kind)
+            let kelvin = min(range.upperBound, max(range.lowerBound, Double(camera.wbTemperature)))
+            return "\(Int(kelvin.rounded()))K"
         }
     }
 
     private func shutterText(_ seconds: Double) -> String {
+        if !seconds.isFinite { return "Auto" }
         if seconds >= 1 { return String(format: "%.1f\"", seconds) }
         let denominator = (1.0 / seconds).rounded()
         return "1/\(Int(denominator))"
@@ -1540,7 +1565,16 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     dimmed: false,
                     autoDetentGap: 7.2,
                     isAuto: gaugeIsAuto(kind),
-                    detentTint: kind == .whiteBalance ? { KelvinScale.color($0) } : nil
+                    // The tint is the cast the IMAGE
+                    // takes at that setting, not the
+                    // colour of the light: white balance
+                    // corrects reciprocally, so the tint
+                    // is the Kelvin scale mirrored around
+                    // neutral daylight (5500K) - the
+                    // 2500K end draws blue, the 8000K end
+                    // warm orange, matching what the
+                    // preview does (Jared, 2026-12-19).
+                    detentTint: kind == .whiteBalance ? { KelvinScale.color(5500 * 5500 / $0) } : nil
                 )
                 .frame(width: 32, height: rulerLength)
                 // The A itself is drawn inside the ruler's

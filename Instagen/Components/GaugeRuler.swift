@@ -62,12 +62,16 @@ struct GaugeRuler: View {
     }
 
     var body: some View {
+        // A non-finite value would poison every index
+        // computation below (and trap the Int conversions
+        // in the pop tracker) - fall back to rest.
+        let safeValue = value.isFinite ? value : range.lowerBound
         TimelineView(.animation) { _ in
             let drawTime = CACurrentMediaTime()
             Canvas { context, size in
                 let centerY = size.height / 2
                 let halfHeight = size.height / 2
-                let currentIndex = (value - range.lowerBound) / perNotch
+                let currentIndex = (safeValue - range.lowerBound) / perNotch
                 let centerIdx = Int(currentIndex.rounded())
                 let halfVisible = Int(ceil(size.height / pitch / 2)) + 2
                 let firstIndex = max(0, Int(floor(currentIndex)) - halfVisible)
@@ -154,6 +158,7 @@ struct GaugeRuler: View {
             }
         }
         .onChange(of: value) { _, newValue in
+            guard newValue.isFinite else { return }
             let centerIdx = Int(((newValue - range.lowerBound) / perNotch).rounded())
             guard centerIdx != lastCenterNotch else { return }
             // Fast flicks skip the pop trail entirely -
@@ -175,7 +180,9 @@ struct GaugeRuler: View {
             lastCenterNotch = centerIdx
         }
         .onAppear {
-            lastCenterNotch = Int(((value - range.lowerBound) / perNotch).rounded())
+            if value.isFinite {
+                lastCenterNotch = Int(((value - range.lowerBound) / perNotch).rounded())
+            }
         }
     }
 }
