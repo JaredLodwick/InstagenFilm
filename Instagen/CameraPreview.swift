@@ -371,6 +371,11 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     @State private var gaugeMomentumValue: Double? = nil
     @State private var gaugeMomentumToken = UUID()
     @State private var gaugeMomentumOutcomeAuto = false
+    // The idle auto-close: the gauge menu closes two
+    // seconds after the last interaction (Jared,
+    // 2026-12-19). Every interaction re-arms this token;
+    // only the latest arm can fire.
+    @State private var gaugeCloseToken = UUID()
 
     /// Live histogram in the viewfinder: the raw feed's RGB
     /// distribution (not the print preview's) - the exposure
@@ -929,8 +934,13 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             .animation(.spring(response: 0.25, dampingFraction: 0.8), value: captureGrid)
             .onTapGesture {
                 if gaugePinned {
+                    // Select and let it show - the idle
+                    // auto-close takes the gauge two
+                    // seconds after the tap.
                     captureGrid = style
-                    closeGauge()
+                    gaugeFeedback.selectionChanged()
+                    gaugeFeedback.prepare()
+                    scheduleGaugeAutoClose()
                 }
             }
     }
@@ -942,6 +952,24 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         gaugePinned = pinned
         withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
             activeGauge = kind
+        }
+        scheduleGaugeAutoClose()
+    }
+
+    /// Arm the idle auto-close: two seconds from now the
+    /// gauge closes, unless another interaction re-arms
+    /// it first. A drag still in flight at the deadline
+    /// re-arms instead of closing mid-gesture.
+    private func scheduleGaugeAutoClose() {
+        let token = UUID()
+        gaugeCloseToken = token
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+            guard gaugeCloseToken == token, activeGauge != nil else { return }
+            if gaugeDragCaptured {
+                scheduleGaugeAutoClose()
+                return
+            }
+            closeGauge()
         }
     }
 
@@ -961,6 +989,9 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     }
 
     private func closeGauge() {
+        gaugeCloseToken = UUID()
+        gaugeMomentumValue = nil
+        gaugeMomentumToken = UUID()
         gaugePinned = false
         gaugeScrubValue = nil
         gaugeDragCaptured = false
@@ -985,28 +1016,25 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     private func endGaugeDrag() {
         gaugeDragCaptured = false
         gaugeScrubValue = nil
-        if !gaugePinned {
-            closeGauge()
-        }
+        // Release is an interaction: the gauge lingers
+        // for the idle window, then auto-closes.
+        scheduleGaugeAutoClose()
     }
 
     /// A manual gauge's drag ended. During the drag the
     /// stream tracked the finger 1:1; from here, a fast
     /// enough release hands over to momentum (the stream
     /// keeps travelling, springs, and bounces at the
-    /// ends), and the gauge closes once it settles. A slow
-    /// release just closes as before.
+    /// ends). Either way the release re-arms the idle
+    /// auto-close - the gauge goes two seconds after the
+    /// release, not on it.
     private func endManualDrag(kind: GaugeKind, velocityY: CGFloat, fromRuler: Bool) {
         gaugeDragCaptured = false
-        let shouldClose = fromRuler || !gaugePinned
-        if !gaugeIsAuto(kind), startMomentum(kind, velocityY: velocityY, closeAfter: shouldClose) {
-            gaugeScrubValue = nil
-            return
+        if !gaugeIsAuto(kind) {
+            _ = startMomentum(kind, velocityY: velocityY)
         }
         gaugeScrubValue = nil
-        if shouldClose {
-            closeGauge()
-        }
+        scheduleGaugeAutoClose()
     }
 
     /// Project the flick's rest point (exponential decay,
@@ -1015,7 +1043,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// itself - and spring the momentum value there with
     /// enough underdamping to bounce. Returns false when
     /// the flick was too slow to bother.
-    private func startMomentum(_ kind: GaugeKind, velocityY: CGFloat, closeAfter: Bool) -> Bool {
+    private func startMomentum(_ kind: GaugeKind, velocityY: CGFloat) -> Bool {
         let range = gaugeRange(kind)
         let perNotch = gaugePerNotch(kind)
         let scale = (range.upperBound - range.lowerBound) / 160
@@ -1038,7 +1066,6 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             guard gaugeMomentumToken == token, activeGauge == kind else { return }
             gaugeMomentumValue = nil
             gaugeScrubValue = nil
-            if closeAfter { closeGauge() }
         }
         return true
     }
@@ -1066,6 +1093,9 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// 2026-12-19), with the Auto step one detent past the
     /// range minimum.
     private func scrubGauge(_ kind: GaugeKind, translationHeight: CGFloat) {
+        // Any scrub movement is an interaction - the
+        // idle auto-close re-arms.
+        scheduleGaugeAutoClose()
         if kind == .grid {
             let position = CGFloat(gaugeDragStartGrid) + translationHeight / 64
             let scrubbed = min(2, max(0, Int(position.rounded())))
@@ -1339,8 +1369,13 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     .allowsHitTesting(aOffset < rulerLength / 2 - 26)
                     .onTapGesture {
                         if gaugePinned {
+                            // Select Auto and let it show -
+                            // the idle auto-close takes the
+                            // gauge two seconds after the tap.
                             gaugeSetAuto(kind, true)
-                            closeGauge()
+                            gaugeFeedback.selectionChanged()
+                            gaugeFeedback.prepare()
+                            scheduleGaugeAutoClose()
                         }
                     }
             }
