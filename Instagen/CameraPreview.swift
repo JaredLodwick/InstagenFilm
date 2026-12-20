@@ -1215,6 +1215,11 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     .foregroundStyle(gaugeIsAuto(kind) ? Color.orange : Color.white.opacity(0.85))
                     .frame(width: 44, height: 44)
                     .contentShape(Circle())
+                    // The A's centre sits 52pt below the
+                    // ruler's centre marker - the stack
+                    // buttons' own centre-to-centre spacing
+                    // (44pt circles, 8pt apart).
+                    .padding(.bottom, 32)
                     .onTapGesture {
                         if gaugePinned {
                             gaugeSetAuto(kind, true)
