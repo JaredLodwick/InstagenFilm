@@ -1204,7 +1204,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             let perNotch = gaugePerNotch(kind)
             let displayValue = gaugeIsAuto(kind) ? range.lowerBound - perNotch
                 : (gaugeScrubValue ?? gaugeValue(kind))
-            let aOffset = (displayValue - range.lowerBound) / perNotch * 5 + 5
+            let aOffset = CGFloat((displayValue - range.lowerBound) / perNotch) * 5 + 5
             // The ruler is Jared's original zoom gauge
             // rotated: its length is the same 0.54 of the
             // width it spans (212pt on his phone) and its
