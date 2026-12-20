@@ -984,10 +984,10 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         let scale = (range.upperBound - range.lowerBound) / 160
         if gaugeDragStartAuto {
             if dy > 12 {
-                // Snapped up out of the A into the manual
+                // Snapped out of the A into the manual
                 // slider: switch to manual and set the
-                // value, rising from the slider's bottom
-                // detent (where the ruler rests in Auto).
+                // value, rising from the slider's minimum
+                // detent (the tick just above the A).
                 let value = min(range.upperBound, max(range.lowerBound, range.lowerBound + (dy - 12) * scale))
                 gaugeSetAuto(kind, false)
                 gaugeApply(kind, value)
@@ -1175,10 +1175,10 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // The open gauge's contents, seated in the left-edge
     // notch (the notch itself is drawn by
     // viewFinderCutoutOverlay): for the grid, the two style
-    // glyphs; for a manual control, the ruler with the Auto
-    // step (an A) over its bottom end. The selection's
-    // name, or the control's live value, rides just right
-    // of the notch at the ruler's centre height.
+    // glyphs; for a manual control, the ruler with the
+    // Auto step (an A) as a detent in its stream. The
+    // selection's name, or the control's live value, rides
+    // just right of the notch at the ruler's centre height.
     @ViewBuilder
     private func gaugeContents(kind: GaugeKind, viewFinderTop: CGFloat, viewFinderHeight: CGFloat) -> some View {
         let centerY = viewFinderTop + viewFinderHeight / 2
@@ -1192,50 +1192,37 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             .allowsHitTesting(gaugePinned)
             .transition(.opacity)
         } else {
-            // The ruler runs the column's full height and
-            // the Auto step - a bare A glyph - sits over
-            // its bottom end, a fixed distance below the
-            // ruler's centre marker: the detents scroll
-            // underneath both. In Auto the ruler rests at
-            // its bottom detent, one step above the A, so
-            // sliding down off the end snaps into Auto and
-            // sliding back up snaps onto the slider.
-            ZStack(alignment: .bottom) {
+            // The A is a detent IN the stream, one step
+            // below the slider's minimum (Jared's model,
+            // 2026-12-19): it scrolls with the ruler's
+            // detents while the orange marker stays fixed
+            // at the column's vertical centre. In Auto the
+            // stream rests with the A on the marker; at the
+            // slider's minimum the A is the next tick below
+            // the marker, one step from snapping in.
+            let range = gaugeRange(kind)
+            let perNotch = gaugePerNotch(kind)
+            let displayValue = gaugeIsAuto(kind) ? range.lowerBound - perNotch
+                : (gaugeScrubValue ?? gaugeValue(kind))
+            let aOffset = (displayValue - range.lowerBound) / perNotch * 5 + 5
+            let aOpacity = aOffset >= 76 ? max(0, (100 - aOffset) / 24) : 1
+            ZStack {
                 GaugeRuler(
-                    value: gaugeIsAuto(kind) ? gaugeRange(kind).lowerBound
-                        : (gaugeScrubValue ?? gaugeValue(kind)),
-                    range: gaugeRange(kind),
-                    perNotch: gaugePerNotch(kind),
+                    value: displayValue,
+                    range: range,
+                    perNotch: perNotch,
                     majorEvery: gaugeMajorEvery(kind),
-                    dimmed: gaugeIsAuto(kind)
+                    dimmed: false
                 )
                 .frame(width: 48, height: 212)
-                // The fall-off the gauge dives under at
-                // the A: a black gradient, clear above the
-                // A and solid through it, so the detents
-                // fade out smoothly as they pass behind the
-                // glyph instead of stopping at a hard edge.
-                Rectangle()
-                    .fill(LinearGradient(
-                        stops: [
-                            .init(color: .black.opacity(0), location: 0),
-                            .init(color: .black.opacity(0.88), location: 0.42),
-                            .init(color: .black, location: 0.58),
-                            .init(color: .black, location: 1)
-                        ],
-                        startPoint: .top, endPoint: .bottom))
-                    .frame(width: 48, height: 94)
-                    .allowsHitTesting(false)
                 Text("A")
                     .font(.system(size: 17, weight: .bold, design: .rounded))
                     .foregroundStyle(gaugeIsAuto(kind) ? Color.orange : Color.white.opacity(0.85))
                     .frame(width: 44, height: 44)
                     .contentShape(Circle())
-                    // The A's centre sits 52pt below the
-                    // ruler's centre marker - the stack
-                    // buttons' own centre-to-centre spacing
-                    // (44pt circles, 8pt apart).
-                    .padding(.bottom, 32)
+                    .offset(y: aOffset)
+                    .opacity(aOpacity)
+                    .allowsHitTesting(aOffset < 80)
                     .onTapGesture {
                         if gaugePinned {
                             gaugeSetAuto(kind, true)
