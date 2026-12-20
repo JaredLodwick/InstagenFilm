@@ -374,7 +374,11 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // The camera follows it (clamped) while it runs.
     @State private var gaugeMomentumValue: Double? = nil
     @State private var gaugeMomentumToken = UUID()
-    @State private var gaugeMomentumOutcomeAuto = false
+    // Non-nil while an animated mode switch is travelling
+    // (the stream springing between the minimum detent
+    // and the A position): true = into Auto, false = out
+    // of Auto into the manual gauge.
+    @State private var gaugeSwitchToAuto: Bool? = nil
     // The idle auto-close: the gauge menu closes two
     // seconds after the last interaction (Jared,
     // 2026-12-19). Every interaction re-arms this token;
@@ -996,6 +1000,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         gaugeCloseToken = UUID()
         gaugeMomentumValue = nil
         gaugeMomentumToken = UUID()
+        gaugeSwitchToAuto = nil
         gaugePinned = false
         gaugeScrubValue = nil
         gaugeDragCaptured = false
@@ -1009,6 +1014,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         // still travelling.
         gaugeMomentumValue = nil
         gaugeMomentumToken = UUID()
+        gaugeSwitchToAuto = nil
         gaugeDragStartGrid = captureGrid
         gaugeDragStartValue = gaugeValue(kind)
         gaugeDragStartAuto = gaugeIsAuto(kind)
@@ -1035,6 +1041,20 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// release, not on it.
     private func endManualDrag(kind: GaugeKind, velocityY: CGFloat, fromRuler: Bool) {
         gaugeDragCaptured = false
+        // The intentional switch (Jared, 2026-12-19): a
+        // flick up that STARTED with the gauge's bottom
+        // endpoint already at the marker pops over into
+        // Auto. A toss that merely ENDS at the endpoint
+        // does not switch - it bounces inside the gauge
+        // on momentum like any other flick.
+        if !gaugeIsAuto(kind),
+           gaugeDragStartValue <= gaugeRange(kind).lowerBound + gaugePerNotch(kind) * 0.5,
+           velocityY < -300 {
+            gaugeScrubValue = nil
+            animateGaugeSwitch(kind, toAuto: true)
+            scheduleGaugeAutoClose()
+            return
+        }
         if !gaugeIsAuto(kind) {
             _ = startMomentum(kind, velocityY: velocityY)
         }
@@ -1042,12 +1062,47 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         scheduleGaugeAutoClose()
     }
 
+    /// Animate a mode switch. The mode itself flips now
+    /// (label, A colour, camera), and the stream springs
+    /// the short hop between the minimum detent and the
+    /// A position, so the switch reads as travel rather
+    /// than a teleport (Jared, 2026-12-19). The pop
+    /// haptic marks the crossing.
+    private func animateGaugeSwitch(_ kind: GaugeKind, toAuto: Bool) {
+        let range = gaugeRange(kind)
+        let start = gaugeTargetValue(kind)
+        if toAuto {
+            gaugeSetAuto(kind, true)
+        } else {
+            gaugeSetAuto(kind, false)
+            gaugeApply(kind, range.lowerBound)
+        }
+        gaugePop()
+        let token = UUID()
+        gaugeMomentumToken = token
+        gaugeSwitchToAuto = toAuto
+        gaugeMomentumValue = start
+        let destination = toAuto
+            ? range.lowerBound - gaugePerNotch(kind) * 7.2
+            : range.lowerBound
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.78)) {
+            gaugeMomentumValue = destination
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            guard gaugeMomentumToken == token, activeGauge == kind else { return }
+            gaugeMomentumValue = nil
+            gaugeSwitchToAuto = nil
+        }
+    }
+
     /// Project the flick's rest point (exponential decay,
-    /// k = 3/s), decide the outcome - past halfway to the
-    /// A detent means Auto, past either end means the end
-    /// itself - and spring the momentum value there with
-    /// enough underdamping to bounce. Returns false when
-    /// the flick was too slow to bother.
+    /// k = 3/s), clamp it to the gauge's own range, and
+    /// spring the momentum value there with enough
+    /// underdamping to bounce. Momentum never leaves the
+    /// gauge: switching modes takes the deliberate
+    /// endpoint flick instead (Jared, 2026-12-19).
+    /// Returns false when the flick was too slow to
+    /// bother.
     private func startMomentum(_ kind: GaugeKind, velocityY: CGFloat) -> Bool {
         let range = gaugeRange(kind)
         let perNotch = gaugePerNotch(kind)
@@ -1056,11 +1111,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         guard abs(velocity) > perNotch * 3 else { return false }
         let start = gaugeValue(kind)
         let rest = start + velocity / 3.0
-        let outcomeAuto = rest < range.lowerBound - perNotch * 3.6
-        let final = outcomeAuto
-            ? range.lowerBound - perNotch * 7.2
-            : min(range.upperBound, max(range.lowerBound, rest))
-        gaugeMomentumOutcomeAuto = outcomeAuto
+        let final = min(range.upperBound, max(range.lowerBound, rest))
         gaugeMomentumValue = start
         let token = UUID()
         gaugeMomentumToken = token
@@ -1076,17 +1127,12 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     }
 
     /// While momentum runs, the camera follows it clamped
-    /// to the range; crossing halfway to the A detent
-    /// commits Auto (the display keeps travelling to the
-    /// A on its own from there).
+    /// to the range. During an animated mode switch the
+    /// camera is already set - the travelling display is
+    /// purely visual, so nothing applies here.
     private func applyMomentumValue(_ kind: GaugeKind, _ value: Double) {
-        guard activeGauge == kind, !gaugeIsAuto(kind) else { return }
+        guard gaugeSwitchToAuto == nil, activeGauge == kind, !gaugeIsAuto(kind) else { return }
         let range = gaugeRange(kind)
-        if gaugeMomentumOutcomeAuto, value < range.lowerBound - gaugePerNotch(kind) * 3.6 {
-            gaugeSetAuto(kind, true)
-            gaugePop()
-            return
-        }
         gaugeApply(kind, min(range.upperBound, max(range.lowerBound, value)))
     }
 
@@ -1100,6 +1146,13 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         // Any scrub movement is an interaction - the
         // idle auto-close re-arms.
         scheduleGaugeAutoClose()
+        // A scrub takes the stream back from any switch
+        // animation still travelling - the finger wins.
+        if gaugeSwitchToAuto != nil {
+            gaugeSwitchToAuto = nil
+            gaugeMomentumValue = nil
+            gaugeMomentumToken = UUID()
+        }
         if kind == .grid {
             let position = CGFloat(gaugeDragStartGrid) + translationHeight / 64
             let scrubbed = min(2, max(0, Int(position.rounded())))
@@ -1114,32 +1167,58 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         let range = gaugeRange(kind)
         let scale = (range.upperBound - range.lowerBound) / 160
         if gaugeDragStartAuto {
-            if dy > 18 {
-                // Snapped over out of the A into the
-                // manual gauge: switch to manual and set
-                // the value, rising from the slider's
-                // minimum detent (the tick just above
-                // the A) - and keep adjusting in the same
-                // drag.
+            if gaugeIsAuto(kind) {
+                if dy > 18 {
+                    // Cross over out of the A into the
+                    // manual gauge (animated), then keep
+                    // adjusting in the same drag, rising
+                    // from the minimum detent.
+                    animateGaugeSwitch(kind, toAuto: false)
+                    let value = min(range.upperBound, max(range.lowerBound, range.lowerBound + (dy - 18) * scale))
+                    gaugeApply(kind, value)
+                    gaugeScrubValue = value
+                    gaugeLastNotch = notchIndex(kind, value)
+                } else {
+                    gaugeScrubValue = nil
+                }
+            } else {
+                // Already crossed into the gauge in this
+                // drag - keep adjusting from the minimum.
                 let value = min(range.upperBound, max(range.lowerBound, range.lowerBound + (dy - 18) * scale))
-                gaugeSetAuto(kind, false)
                 gaugeApply(kind, value)
                 gaugeScrubValue = value
-                gaugeLastNotch = notchIndex(kind, value)
-                gaugePop()
-            } else {
-                gaugeScrubValue = nil
+                let notch = notchIndex(kind, value)
+                if notch != gaugeLastNotch {
+                    gaugeLastNotch = notch
+                    gaugeFeedback.selectionChanged()
+                    gaugeFeedback.prepare()
+                }
             }
         } else {
             let raw = gaugeDragStartValue + dy * scale
-            if raw < range.lowerBound - 18 * scale {
-                // Dragged to the very end of the gauge
-                // and kept pulling: snap over into the
-                // fixed Auto option below the range.
-                if !gaugeIsAuto(kind) {
-                    gaugeSetAuto(kind, true)
+            if gaugeIsAuto(kind) {
+                // Crossed into Auto earlier in this drag:
+                // dragging back re-enters the gauge at
+                // its minimum and keeps adjusting.
+                if raw > range.lowerBound - 4 * scale {
+                    gaugeSetAuto(kind, false)
                     gaugePop()
+                    let value = min(range.upperBound, max(range.lowerBound, raw))
+                    gaugeApply(kind, value)
+                    gaugeScrubValue = value
+                    gaugeLastNotch = notchIndex(kind, value)
+                } else {
+                    gaugeScrubValue = nil
                 }
+            } else if gaugeDragStartValue <= range.lowerBound + gaugePerNotch(kind) * 0.5,
+                      raw < range.lowerBound - 10 * scale {
+                // The drag STARTED with the endpoint at
+                // the marker and kept pulling out of the
+                // gauge: the intentional switch into the
+                // fixed Auto option below (animated). A
+                // drag that started higher up just clamps
+                // at the endpoint - no switch.
+                animateGaugeSwitch(kind, toAuto: true)
                 gaugeScrubValue = nil
             } else {
                 let value = min(range.upperBound, max(range.lowerBound, raw))
@@ -1383,12 +1462,12 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     .allowsHitTesting(aOffset < rulerLength / 2 - 26)
                     .onTapGesture {
                         if gaugePinned {
-                            // Select Auto and let it show -
-                            // the idle auto-close takes the
-                            // gauge two seconds after the tap.
-                            gaugeSetAuto(kind, true)
-                            gaugeFeedback.selectionChanged()
-                            gaugeFeedback.prepare()
+                            // Select Auto (the switch itself
+                            // animates and pops) and let it
+                            // show - the idle auto-close takes
+                            // the gauge two seconds after the
+                            // tap.
+                            animateGaugeSwitch(kind, toAuto: true)
                             scheduleGaugeAutoClose()
                         }
                     }
