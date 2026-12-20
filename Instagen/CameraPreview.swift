@@ -1180,7 +1180,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // selection's name, or the control's live value, rides
     // just right of the notch at the ruler's centre height.
     @ViewBuilder
-    private func gaugeContents(kind: GaugeKind, viewFinderTop: CGFloat, viewFinderHeight: CGFloat) -> some View {
+    private func gaugeContents(kind: GaugeKind, width: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat) -> some View {
         let centerY = viewFinderTop + viewFinderHeight / 2
         if kind == .grid {
             VStack(spacing: 8) {
@@ -1205,7 +1205,13 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             let displayValue = gaugeIsAuto(kind) ? range.lowerBound - perNotch
                 : (gaugeScrubValue ?? gaugeValue(kind))
             let aOffset = (displayValue - range.lowerBound) / perNotch * 5 + 5
-            let aOpacity = aOffset >= 76 ? max(0, (100 - aOffset) / 24) : 1
+            // The ruler is Jared's original zoom gauge
+            // rotated: its length is the same 0.54 of the
+            // width it spans (212pt on his phone) and its
+            // thickness the same 32, bars centred on the
+            // track axis as his were.
+            let rulerLength = width * 0.54
+            let aOpacity = aOffset >= rulerLength / 2 - 30 ? max(0, (rulerLength / 2 - 6 - aOffset) / 24) : 1
             ZStack {
                 GaugeRuler(
                     value: displayValue,
@@ -1214,7 +1220,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     majorEvery: gaugeMajorEvery(kind),
                     dimmed: false
                 )
-                .frame(width: 48, height: 212)
+                .frame(width: 32, height: rulerLength)
                 Text("A")
                     .font(.system(size: 17, weight: .bold, design: .rounded))
                     .foregroundStyle(gaugeIsAuto(kind) ? Color.orange : Color.white.opacity(0.85))
@@ -1222,7 +1228,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     .contentShape(Circle())
                     .offset(y: aOffset)
                     .opacity(aOpacity)
-                    .allowsHitTesting(aOffset < 80)
+                    .allowsHitTesting(aOffset < rulerLength / 2 - 26)
                     .onTapGesture {
                         if gaugePinned {
                             gaugeSetAuto(kind, true)
@@ -1230,7 +1236,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                         }
                     }
             }
-            .frame(width: 48, height: 212)
+            .frame(width: 32, height: rulerLength)
             .position(x: 24, y: centerY)
             .zIndex(6)
             .allowsHitTesting(gaugePinned)
@@ -1652,8 +1658,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 outerHalfWidth: isZoomNotchWidthExpanded ? 155 : 20,
                 innerHalfWidth: isZoomNotchWidthExpanded ? 90 : 5,
                 leftNotchDepth: isGaugeNotchDepthExpanded ? 48 : 0,
-                leftOuterHalfHeight: isGaugeNotchWidthExpanded ? (lastGaugeKind == .grid ? 110 : 168) : 20,
-                leftInnerHalfHeight: isGaugeNotchWidthExpanded ? (lastGaugeKind == .grid ? 58 : 116) : 5
+                leftOuterHalfHeight: isGaugeNotchWidthExpanded ? (lastGaugeKind == .grid ? 110 : width * 0.27 + 62) : 20,
+                leftInnerHalfHeight: isGaugeNotchWidthExpanded ? (lastGaugeKind == .grid ? 58 : width * 0.27 + 10) : 5
             )
 
             viewFinderGuideOverlay(
@@ -1709,7 +1715,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             // The open gauge's contents, seated in the
             // left-edge notch.
             if let kind = activeGauge {
-                gaugeContents(kind: kind, viewFinderTop: viewFinderTop, viewFinderHeight: viewFinderHeight)
+                gaugeContents(kind: kind, width: width, viewFinderTop: viewFinderTop, viewFinderHeight: viewFinderHeight)
             }
 
             previewControlsOverlay(

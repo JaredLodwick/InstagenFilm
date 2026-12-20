@@ -33,7 +33,6 @@ struct GaugeRuler: View {
     private let majorLength: CGFloat = 16
     private let indicatorLength: CGFloat = 22
     private let fadeWidth: CGFloat = 24
-    private let anchorX: CGFloat = 5
 
     private let normalWhite: CGFloat = 0.294       // #4B4B4B
     private let accentWhite: CGFloat = 185.0 / 255 // #B9B9B9
@@ -89,7 +88,7 @@ struct GaugeRuler: View {
                         white = baseWhite
                     }
 
-                    let rect = CGRect(x: anchorX, y: y - notchThickness / 2,
+                    let rect = CGRect(x: size.width / 2 - length / 2, y: y - notchThickness / 2,
                                       width: length, height: notchThickness)
                     let path = Path(roundedRect: rect, cornerRadius: notchThickness / 2)
                     context.fill(path, with: .color(Color(white: white).opacity(alpha)))
@@ -97,7 +96,7 @@ struct GaugeRuler: View {
 
                 // The fixed orange indicator at centre - the
                 // zoom ruler's marker, rotated.
-                let indicator = CGRect(x: anchorX, y: centerY - notchThickness / 2,
+                let indicator = CGRect(x: size.width / 2 - indicatorLength / 2, y: centerY - notchThickness / 2,
                                        width: indicatorLength, height: notchThickness)
                 context.fill(Path(roundedRect: indicator, cornerRadius: notchThickness / 2),
                              with: .color(Color.orange.opacity(dimmed ? 0.35 : 1)))
