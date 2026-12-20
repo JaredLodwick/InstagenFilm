@@ -1325,9 +1325,14 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 .frame(width: 32, height: rulerLength)
                 // The A itself is drawn inside the ruler's
                 // canvas, on the same plane as the notches;
-                // this is only its invisible tap target,
-                // tracking the same offset.
-                Color.clear
+                // this is only its tap target, tracking the
+                // same offset - a hair-visible filled shape,
+                // because a Color.clear view does not
+                // reliably hit-test. Tapping it selects
+                // Auto, the same tap-to-select the grid
+                // glyphs have.
+                Circle()
+                    .fill(Color.white.opacity(0.001))
                     .frame(width: 44, height: 44)
                     .contentShape(Circle())
                     .offset(y: aOffset)
