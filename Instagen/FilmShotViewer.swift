@@ -316,8 +316,21 @@ struct FilmShotViewer: View {
             .foregroundStyle(.white)
         }
         .padding(.horizontal, 16)
-        .padding(.top, topSafeInset + 4)
-        .opacity(chromeHidden ? 0 : 1)
+        // The row is 44 tall (the pill and the glass
+        // buttons all are), so padding by exactly the
+        // inset centres it where a toolbar centres its
+        // items - the gallery's included. The earlier +4
+        // sat it a few points low against the gallery's
+        // header (Jared, 2026-12-20: a slight
+        // misalignment between the two headers).
+        .padding(.top, topSafeInset)
+        // Fades with the hero flights as well as the tap:
+        // on the way in it arrives with the print, on the
+        // way out it leaves with it, instead of sitting at
+        // full strength over the gallery's own header
+        // while the two cross (Jared, 2026-12-20: layering
+        // oddities in the close animation).
+        .opacity((chromeHidden ? 0 : 1) * (heroFlying ? Double(heroProgress) : 1))
         .allowsHitTesting(!chromeHidden)
         // The overlay's anchor frame already starts at the
         // safe area's top, so without this the inset above

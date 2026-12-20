@@ -74,6 +74,25 @@ struct FilmRollView: View {
     /// by the viewer - the hero only flies home to its own shot.
     @State private var viewerShotID: UUID?
 
+    /// The Gallery filter (restored with the Gallery
+    /// header itself, 2026-12-20): nil shows every stock.
+    @State private var stockFilter: FilmStockID? = nil
+
+    private var filteredShots: [FilmShot] {
+        guard let stockFilter else { return store.shots }
+        return store.shots.filter { $0.stockID == stockFilter }
+    }
+
+    /// Stocks actually on the roll, in the order their
+    /// newest shots appear.
+    private var presentStocks: [FilmStockID] {
+        var seen: [FilmStockID] = []
+        for shot in store.shots where !seen.contains(shot.stockID) {
+            seen.append(shot.stockID)
+        }
+        return seen
+    }
+
     private let columns = [
         GridItem(.flexible(), spacing: 2),
         GridItem(.flexible(), spacing: 2),
@@ -89,10 +108,16 @@ struct FilmRollView: View {
                     } description: {
                         Text("Shots you take appear here and develop automatically.")
                     }
+                } else if filteredShots.isEmpty {
+                    ContentUnavailableView {
+                        Label("Nothing on this stock", systemImage: "film")
+                    } description: {
+                        Text("The Gallery filter is set to a stock with no shots left. Clear it to see the whole roll.")
+                    }
                 } else {
                     ScrollView(showsIndicators: false) {
                         LazyVGrid(columns: columns, spacing: 2) {
-                            ForEach(store.shots) { shot in
+                            ForEach(filteredShots) { shot in
                                 FilmShotCell(shot: shot)
                                     .onTapGesture {
                                         openShot(shot)
@@ -107,8 +132,8 @@ struct FilmRollView: View {
                 }
             }
             .background(Color.black)
-            .navigationTitle("Film Roll")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
             .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
                 // The way back to the camera. The roll used to be
@@ -123,6 +148,33 @@ struct FilmRollView: View {
                     }
                     .labelStyle(.iconOnly)
                     .foregroundStyle(.white)
+                }
+
+                // The original Gallery header, restored
+                // (Jared, 2026-12-20): the title is the
+                // pill, and the trailing button is the
+                // filter - the same chrome family as the
+                // viewer's header, so the two screens read
+                // as one system. The fork's plain "Film
+                // Roll" text title replaced it at some
+                // point and took the filter with it.
+                ToolbarItem(placement: .principal) {
+                    ToolbarTitlePill(title: "Gallery", style: .medium)
+                }
+
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Picker("Filter", selection: $stockFilter) {
+                            Text("All stocks").tag(nil as FilmStockID?)
+                            ForEach(presentStocks, id: \.self) { stock in
+                                Text(stock.displayName).tag(stock as FilmStockID?)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "line.3.horizontal.decrease")
+                            .foregroundStyle(stockFilter == nil ? .white : .orange)
+                    }
+                    .buttonStyle(GlassCircleButtonStyle())
                 }
             }
         }
@@ -139,7 +191,7 @@ struct FilmRollView: View {
         .overlay {
             if let selectedShotID {
                 FilmShotViewer(
-                    shotIDs: store.shots.map(\.id),
+                    shotIDs: filteredShots.map(\.id),
                     initialShotID: selectedShotID,
                     hasHero: heroShotID != nil,
                     heroFlying: heroFlying,
@@ -298,13 +350,30 @@ struct FilmRollView: View {
                               y: frame.minY + (fitRect.minY - frame.minY) * t,
                               width: frame.width + (fitRect.width - frame.width) * t,
                               height: frame.height + (fitRect.height - frame.height) * t)
-            let dragBlend = min(max(heroExitDrag, 0) / 300, 1) * t
+            // The flight's ends must match what they hand
+            // off to (Jared, 2026-12-20: the close was
+            // "not clean"): the cell is a square-cornered
+            // 2:3 rectangle, so the flying print's corner
+            // radius runs 0 at the cell to the stage's own
+            // drag radius at the stage end (36 at a full
+            // pull, 0 for a plain open/close); the scale
+            // runs from 1 to the stage's drag scale at the
+            // release height, by the stage's own formula;
+            // and the image FILLS the interpolated rect
+            // instead of stretching to it - mid-flight the
+            // rect's aspect sits between the cell's and
+            // the stage's, and a stretched image showed
+            // that as a visible squash.
+            let down = max(0, heroExitDrag)
+            let stageRadius = 36 * min(down / 250, 1)
+            let stageScale = max(0.9, 1 - (down / max(1, size.height)) * 0.2)
             Image(uiImage: image)
                 .resizable()
+                .aspectRatio(contentMode: .fill)
                 .frame(width: rect.width, height: rect.height)
-                .clipShape(RoundedRectangle(cornerRadius: 12 * (1 - t),
+                .clipShape(RoundedRectangle(cornerRadius: stageRadius * t,
                                             style: .continuous))
-                .scaleEffect(1 - 0.08 * dragBlend)
+                .scaleEffect(1 - (1 - stageScale) * t)
                 .position(x: rect.midX, y: rect.midY)
                 .offset(y: heroExitDrag * t)
         }
