@@ -529,6 +529,13 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 if camera.focusExposureLocked {
                     camera.unlockFocusAndExposure()
                 }
+                // A small haptic bump under the tap, so the
+                // focus point is felt as well as seen (Jared,
+                // 2026-12-20). Light on purpose - the lock's
+                // medium thump stays the bigger event.
+                let generator = UIImpactFeedbackGenerator(style: .light)
+                generator.prepare()
+                generator.impactOccurred()
                 camera.focusAndExpose(at: devicePoint)
                 showReticle(at: viewPoint, locked: false)
             }, onLockTap: { devicePoint, viewPoint in
