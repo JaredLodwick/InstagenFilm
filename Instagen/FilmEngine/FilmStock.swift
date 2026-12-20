@@ -409,7 +409,24 @@ extension FilmStock {
             printLift: 0.0,
             printToe: 0.15,
             displayGamma: 2.2,
-            paperDMin: 0.05, paperDMax: 2.9,
+            // Paper DMin 0.08, not the lineup's 0.05 (same
+            // evening): at DMin 0.05 the paper's highlight
+            // ceiling is (10^-0.05)^(1/2.2) = 0.949 - a hair
+            // ABOVE the solver's 0.93 highlight guard. On this
+            // stock's hot highlights the guard therefore fired
+            // on every shot and, the ceiling being nearly
+            // exposure-insensitive, it had to triple the print
+            // exposure to shave 0.02 off the highlights -
+            // dragging the median from its 0.36 key to 0.06
+            // (58% of shot 752EAE93's frame printed below
+            // 0.08). At DMin 0.08 the ceiling is 0.920, below
+            // the guard's reach on any negative: the guard
+            // never fires, the median prints at its key, and
+            // the near-black share of that frame falls to
+            // ~7% (offline replay of its density histogram
+            // through the solved curve). Paper white at 0.92
+            // is also simply what photographic paper does.
+            paperDMin: 0.08, paperDMax: 2.9,
             paperCenter: -2.0, paperSteepness: 3.4,
             printCastTarget: SIMD3<Float>(0.65, 1.0, 0.85),
             printKey: 0.36,
