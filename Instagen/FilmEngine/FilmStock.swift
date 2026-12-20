@@ -389,8 +389,16 @@ extension FilmStock {
         func layer(_ sensitivity: SIMD3<Float>, speed: Float, dMin: Float, dyeSpread: Float) -> Layer {
             Layer(sensitivity: sensitivity,
                   speed: speed,
-                  crystalDensity: 320,
-                  crystalSize: 1.45,        // ~152 crystals per pixel
+                  crystalDensity: 400,
+                  crystalSize: 1.0,         // ~400 crystals per pixel - the finest
+                                            // population in the library. At the old
+                                            // 152/px the grain read as coarse colour
+                                            // confetti (Jared, 2026-12-20: "too
+                                            // grainy"); True Color's brief is a clean,
+                                            // true image, so its grain sits well
+                                            // under the other stocks'. Population
+                                            // only: the expected density is analytic,
+                                            // so the colour calibration is untouched.
                   gamma: 1.22, toe: -1.2, shoulder: -0.1,
                   dMin: dMin, dMax: 2.65,
                   dyeSpread: dyeSpread)
