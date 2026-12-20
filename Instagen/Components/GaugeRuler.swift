@@ -105,6 +105,13 @@ struct GaugeRuler: View {
         .onChange(of: value) { _, newValue in
             let centerIdx = Int(((newValue - range.lowerBound) / perNotch).rounded())
             guard centerIdx != lastCenterNotch else { return }
+            // Fast flicks skip the pop trail entirely -
+            // recording every crossed notch on a long
+            // throw spams state writes within a frame.
+            if abs(centerIdx - lastCenterNotch) > 8 {
+                lastCenterNotch = centerIdx
+                return
+            }
             if lastCenterNotch >= 0 {
                 var pops = notchPopTimes
                 let now = CACurrentMediaTime()

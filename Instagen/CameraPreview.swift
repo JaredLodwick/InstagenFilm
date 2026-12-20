@@ -362,6 +362,11 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // no scrub is running) - the ruler then shows the
     // camera's own stored value.
     @State private var gaugeScrubValue: Double? = nil
+    // The gauge's displayed value: seeded on open, then
+    // spring-follows the target (the scrub / camera value)
+    // so the stream carries velocity and overshoot instead
+    // of tracking the finger stiffly.
+    @State private var gaugeDisplayValue: Double = 0
 
     /// Live histogram in the viewfinder: the raw feed's RGB
     /// distribution (not the print preview's) - the exposure
@@ -931,9 +936,23 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     private func openGauge(_ kind: GaugeKind, pinned: Bool) {
         lastGaugeKind = kind
         gaugePinned = pinned
+        gaugeDisplayValue = gaugeTargetValue(kind)
         withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
             activeGauge = kind
         }
+    }
+
+    /// Where a slider gauge's stream rests for the
+    /// camera's current state: in Auto, the A detent's
+    /// position (3.2 detents below the minimum, so the A
+    /// sits on the centre marker with the minimum tick
+    /// 16pt above it); otherwise the live scrub value, or
+    /// the camera's stored manual value.
+    private func gaugeTargetValue(_ kind: GaugeKind) -> Double {
+        if gaugeIsAuto(kind) {
+            return gaugeRange(kind).lowerBound - gaugePerNotch(kind) * 3.2
+        }
+        return gaugeScrubValue ?? gaugeValue(kind)
     }
 
     private func closeGauge() {
@@ -1192,7 +1211,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             .allowsHitTesting(gaugePinned)
             .transition(.opacity)
         } else {
-            // The A is a detent IN the stream, one step
+            // The A is a detent IN the stream, 16pt
             // below the slider's minimum (Jared's model,
             // 2026-12-19): it scrolls with the ruler's
             // detents while the orange marker stays fixed
@@ -1202,9 +1221,14 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             // the marker, one step from snapping in.
             let range = gaugeRange(kind)
             let perNotch = gaugePerNotch(kind)
-            let displayValue = gaugeIsAuto(kind) ? range.lowerBound - perNotch
-                : (gaugeScrubValue ?? gaugeValue(kind))
-            let aOffset = CGFloat((displayValue - range.lowerBound) / perNotch) * 5 + 5
+            let targetValue = gaugeTargetValue(kind)
+            let displayValue = gaugeDisplayValue
+            // The A detent rides the stream 16pt below the
+            // minimum detent (not one pitch): at the
+            // minimum it hangs 16pt under the marker, and
+            // in Auto the stream rests with it on the
+            // marker (the target value accounts for both).
+            let aOffset = CGFloat((displayValue - range.lowerBound) / perNotch) * 5 + 16
             // The ruler is Jared's original zoom gauge
             // rotated: its length is the same 0.54 of the
             // width it spans (212pt on his phone) and its
@@ -1237,6 +1261,14 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     }
             }
             .frame(width: 32, height: rulerLength)
+            // The stream springs after the target - an
+            // interpolating spring, so a fast scrub throws
+            // it past the stop and it settles back.
+            .onChange(of: targetValue) { _, newTarget in
+                withAnimation(.interpolatingSpring(stiffness: 260, damping: 26)) {
+                    gaugeDisplayValue = newTarget
+                }
+            }
             .position(x: 24, y: centerY)
             .zIndex(6)
             .allowsHitTesting(gaugePinned)
@@ -1658,8 +1690,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 outerHalfWidth: isZoomNotchWidthExpanded ? 155 : 20,
                 innerHalfWidth: isZoomNotchWidthExpanded ? 90 : 5,
                 leftNotchDepth: isGaugeNotchDepthExpanded ? 48 : 0,
-                leftOuterHalfHeight: isGaugeNotchWidthExpanded ? (lastGaugeKind == .grid ? 110 : width * 0.27 + 62) : 20,
-                leftInnerHalfHeight: isGaugeNotchWidthExpanded ? (lastGaugeKind == .grid ? 58 : width * 0.27 + 10) : 5
+                leftOuterHalfHeight: isGaugeNotchWidthExpanded ? (lastGaugeKind == .grid ? 110 : 155) : 20,
+                leftInnerHalfHeight: isGaugeNotchWidthExpanded ? (lastGaugeKind == .grid ? 58 : 90) : 5
             )
 
             viewFinderGuideOverlay(
