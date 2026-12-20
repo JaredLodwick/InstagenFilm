@@ -219,6 +219,11 @@ struct FilmShotViewer: View {
     /// keyed by shot, for the toolbar menu's Share item.
     @State private var shareURLs: [UUID: URL] = [:]
     @State private var showDeleteConfirm = false
+    /// Viewer chrome visibility: a single tap on the photo
+    /// toggles the header (Close, date pill, More) in and
+    /// out; a double tap is a zoom and never touches it
+    /// (Jared, 2026-12-19).
+    @State private var chromeHidden = false
 
     init(shotIDs: [UUID], initialShotID: UUID,
          hasHero: Bool, heroFlying: Bool, heroProgress: CGFloat,
@@ -256,6 +261,11 @@ struct FilmShotViewer: View {
                         onDeleted: { handleDeleted(id) },
                         onShareReady: { url in
                             if let url { shareURLs[id] = url }
+                        },
+                        onToggleChrome: {
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                chromeHidden.toggle()
+                            }
                         }
                     )
                     .tag(id)
@@ -279,6 +289,8 @@ struct FilmShotViewer: View {
                     }
                     .labelStyle(.iconOnly)
                     .foregroundStyle(.white)
+                    .opacity(chromeHidden ? 0 : 1)
+                    .allowsHitTesting(!chromeHidden)
                 }
                 ToolbarItem(placement: .principal) {
                     if let shot = selectedShot {
@@ -286,6 +298,8 @@ struct FilmShotViewer: View {
                             title: shot.capturedAt.formatted(date: .abbreviated,
                                                              time: .shortened),
                             style: .small)
+                            .opacity(chromeHidden ? 0 : 1)
+                            .allowsHitTesting(!chromeHidden)
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -322,6 +336,8 @@ struct FilmShotViewer: View {
                     }
                     .buttonStyle(GlassCircleButtonStyle())
                     .foregroundStyle(.white)
+                    .opacity(chromeHidden ? 0 : 1)
+                    .allowsHitTesting(!chromeHidden)
                 }
             }
             .alert("Delete this shot?", isPresented: $showDeleteConfirm) {
@@ -407,6 +423,10 @@ private struct FilmShotPage: View {
     let onDeleted: () -> Void
     /// The page's share zip is ready (for the toolbar menu).
     let onShareReady: (URL?) -> Void
+    /// A single tap on the photo: toggle the shell's header
+    /// chrome. (Double tap is the stage's zoom and never
+    /// reaches this.)
+    let onToggleChrome: () -> Void
 
     @EnvironmentObject private var store: FilmRollStore
     @EnvironmentObject private var lab: DevelopmentQueue
@@ -664,6 +684,21 @@ private struct FilmShotPage: View {
         // header and there is no strip to cover.
         let cloudBleed = max(0, UIScreen.main.bounds.height - size.height)
             * (1 - modeProgress)
+        // Centre the print in the photo zone - the band
+        // between the header's bottom and the bottom safe
+        // area - not in the page, whose top sits at the
+        // screen's top while its height runs short, which
+        // left every print riding high (Jared, 2026-12-19:
+        // a landscape print's centre measured ~8% of the
+        // screen above where it belongs). The whole stage
+        // box (stage, cloud, state capsule) shifts together;
+        // the shift fades out across the details morph,
+        // where the print is a header and belongs at the top.
+        // The hero's landing frame uses the same centre
+        // (ViewerZone in FilmRollView.swift), so the flight
+        // still lands exactly on the stage.
+        let centerShift = (ViewerZone.centerY - size.height / 2)
+            * (1 - modeProgress)
         ZStack(alignment: .bottom) {
             FilmStageView(url: displayURL(for: shot),
                           placeholder: heroImage,
@@ -679,7 +714,8 @@ private struct FilmShotPage: View {
                           maxMagnification: cloudModel != nil ? 3000 : 0,
                           isSelectedPage: isSelected,
                           sheenEnabled: paperSheen,
-                          sheenAmount: paperSheenAmount)
+                          sheenAmount: paperSheenAmount,
+                          onToggleChrome: onToggleChrome)
                 .frame(width: size.width, height: stageHeight(in: size))
                 // Never fade the stage out from under the
                 // cloud: at alpha <= 0.01 UIKit hit testing
@@ -716,7 +752,7 @@ private struct FilmShotPage: View {
             }
         }
         .frame(width: size.width, height: stageHeight(in: size))
-        .offset(y: yOffset + follow)
+        .offset(y: yOffset + follow + centerShift)
         .scaleEffect(dragScale)
         .animation(.interactiveSpring(response: 0.3, dampingFraction: 0.95),
                    value: dragTranslation)
@@ -1627,6 +1663,11 @@ struct FilmStageView: UIViewRepresentable {
     /// cells, the Glint amount slider).
     var sheenEnabled: Bool = true
     var sheenAmount: Double = 3.0
+    /// A single tap on the photo (the shell toggles its
+    /// header chrome). Wired to a recognizer that requires
+    /// the double-tap zoom to fail first, so a zoom never
+    /// toggles the chrome (Jared, 2026-12-19).
+    var onToggleChrome: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -1678,6 +1719,16 @@ struct FilmStageView: UIViewRepresentable {
         view.addGestureRecognizer(doubleTap)
         coordinator.doubleTapGesture = doubleTap
 
+        let singleTap = UITapGestureRecognizer(target: coordinator,
+                                               action: #selector(Coordinator.handleSingleTap(_:)))
+        singleTap.numberOfTapsRequired = 1
+        singleTap.delegate = coordinator
+        // The single tap fires only once a double tap has
+        // failed: a zoom leaves the chrome exactly as it was.
+        singleTap.require(toFail: doubleTap)
+        view.addGestureRecognizer(singleTap)
+        coordinator.singleTapGesture = singleTap
+
         return view
     }
 
@@ -1706,6 +1757,7 @@ struct FilmStageView: UIViewRepresentable {
         weak var panGesture: UIPanGestureRecognizer?
         weak var pinchGesture: UIPinchGestureRecognizer?
         weak var doubleTapGesture: UITapGestureRecognizer?
+        weak var singleTapGesture: UITapGestureRecognizer?
         private var interactionEnabled = true
         private var loadedURL: URL?
         private var image: UIImage?
@@ -2252,6 +2304,13 @@ struct FilmStageView: UIViewRepresentable {
             default:
                 break
             }
+        }
+
+        @objc func handleSingleTap(_ gesture: UITapGestureRecognizer) {
+            // Only in the fixed photo mode: in DETAILS the
+            // stage stands down and taps belong to the scroll.
+            guard interactionEnabled else { return }
+            parent.onToggleChrome?()
         }
 
         @objc func handleDoubleTap(_ gesture: UITapGestureRecognizer) {

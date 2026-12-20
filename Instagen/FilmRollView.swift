@@ -23,6 +23,29 @@ import ImageIO
 import UIKit
 import UIKit
 
+/// The viewer's photo zone: the band between the viewer
+/// header's bottom and the bottom safe area. A print
+/// centres vertically in this band, not in the raw screen
+/// (Jared, 2026-12-19: prints rode high because the stage
+/// centred in the page, which starts at the screen's top
+/// but runs short of its bottom). Shared by the two places
+/// that place a print: the hero's landing frame (below)
+/// and the stage's centre shift (FilmShotViewer).
+enum ViewerZone {
+    /// The zone's vertical centre, in screen coordinates.
+    static var centerY: CGFloat {
+        let screenH = UIScreen.main.bounds.height
+        let scene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }.first
+        let insets = scene?.windows.first { $0.isKeyWindow }?.safeAreaInsets
+        // Header: the status inset plus the 44 pt toolbar
+        // row that carries Close, the date pill and More.
+        let headerBottom = (insets?.top ?? 59) + 44
+        let zoneBottom = screenH - (insets?.bottom ?? 34)
+        return (headerBottom + zoneBottom) / 2
+    }
+}
+
 struct FilmRollView: View {
     @EnvironmentObject private var store: FilmRollStore
     @Environment(\.dismiss) private var dismiss
@@ -265,8 +288,12 @@ struct FilmRollView: View {
                 }
                 return CGSize(width: size.width, height: size.width / aspect)
             }()
+            // Land centred in the photo zone (below the
+            // header, above the bottom safe area) - the same
+            // centre the stage holds, so the flight lands
+            // exactly on the print the stage shows.
             let fitRect = CGRect(x: (size.width - fitSize.width) / 2,
-                                 y: (size.height - fitSize.height) / 2,
+                                 y: ViewerZone.centerY - fitSize.height / 2,
                                  width: fitSize.width, height: fitSize.height)
             let t = heroProgress
             let rect = CGRect(x: frame.minX + (fitRect.minX - frame.minX) * t,
