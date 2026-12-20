@@ -924,20 +924,15 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     }
 
     // One glyph inside the grid option gauge's notch: the
-    // style's own miniature, on a white disc when selected.
+    // style's own miniature, in the stock picker's amber
+    // (Color.orange, the house selection colour) when it is
+    // the selected style - no filled state behind it.
     @ViewBuilder
     private func gridGaugeGlyph(style: Int) -> some View {
-        ZStack {
-            if captureGrid == style {
-                Circle()
-                    .fill(Color.white)
-                    .frame(width: 40, height: 40)
-            }
-            CaptureGridGlyph(mode: style)
-                .foregroundStyle(captureGrid == style ? Color.black : Color.white.opacity(0.85))
-        }
-        .frame(width: 44, height: 44)
-        .animation(.spring(response: 0.25, dampingFraction: 0.8), value: captureGrid)
+        CaptureGridGlyph(mode: style)
+            .foregroundStyle(captureGrid == style ? Color.orange : Color.white.opacity(0.85))
+            .frame(width: 44, height: 44)
+            .animation(.spring(response: 0.25, dampingFraction: 0.8), value: captureGrid)
     }
 
     // The PRINT PREVIEW badge that used to pin to the
@@ -1328,9 +1323,9 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 notchWidthFraction: 0.80,
                 outerHalfWidth: isZoomNotchWidthExpanded ? 155 : 20,
                 innerHalfWidth: isZoomNotchWidthExpanded ? 90 : 5,
-                leftNotchDepth: isGridNotchDepthExpanded ? 56 : 0,
-                leftOuterHalfHeight: isGridNotchWidthExpanded ? 92 : 20,
-                leftInnerHalfHeight: isGridNotchWidthExpanded ? 64 : 5
+                leftNotchDepth: isGridNotchDepthExpanded ? 48 : 0,
+                leftOuterHalfHeight: isGridNotchWidthExpanded ? 110 : 20,
+                leftInnerHalfHeight: isGridNotchWidthExpanded ? 58 : 5
             )
 
             viewFinderGuideOverlay(
@@ -1342,14 +1337,18 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             )
 
             // Capture grid, inside the viewfinder rect, riding
-            // the same slide as the guide overlay.
+            // the same slide as the guide overlay. It renders
+            // BENEATH the matte (the cutout overlay, 0.1) so
+            // the frame's shapes - the option gauge's notch
+            // included - cover the lines where they cross
+            // (Jared, 2026-12-19).
             if captureGrid > 0 {
                 CaptureGridView(mode: captureGrid)
                     .frame(width: width, height: viewFinderHeight)
                     .position(x: width / 2, y: viewFinderTop + viewFinderHeight / 2)
                     .offset(y: -styleMenuProgress * slideUpDistance)
                     .allowsHitTesting(false)
-                    .zIndex(0.3)
+                    .zIndex(0.05)
             }
 
             // (The live histogram lives in the top toolbar's
@@ -1384,9 +1383,10 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             // grid button is press-dragged (the notch itself
             // is drawn by viewFinderCutoutOverlay): the two
             // style glyphs stacked at the viewfinder's
-            // vertical centre, the selected one on a white
-            // disc, and the selection's name just right of
-            // the notch, the way the zoom label rides its
+            // vertical centre, the selected one in the
+            // picker's amber, and the selection's name just
+            // right of the notch, the way the zoom label
+            // rides its
             // ruler. Display only - the button's drag drives
             // the selection.
             if gridGaugeActive {
@@ -1394,7 +1394,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     gridGaugeGlyph(style: 1)
                     gridGaugeGlyph(style: 2)
                 }
-                .position(x: 28, y: viewFinderTop + viewFinderHeight / 2)
+                .position(x: 24, y: viewFinderTop + viewFinderHeight / 2)
                 .zIndex(6)
                 .allowsHitTesting(false)
                 .transition(.opacity)
@@ -1406,7 +1406,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     .foregroundStyle(.white)
                     .shadow(color: .black.opacity(0.45), radius: 3, x: 0, y: 1)
                     .frame(width: 180, alignment: .leading)
-                    .position(x: 68 + 90, y: viewFinderTop + viewFinderHeight / 2)
+                    .position(x: 60 + 90, y: viewFinderTop + viewFinderHeight / 2)
                     .zIndex(6)
                     .allowsHitTesting(false)
                     .transition(.opacity)
