@@ -244,6 +244,82 @@ struct FilmShotViewer: View {
 
     private var selectedShot: FilmShot? { store.shot(id: selectedID) }
 
+
+    /// The top safe-area inset (status bar / Dynamic
+    /// Island), read the same way ViewerZone reads it.
+    private var topSafeInset: CGFloat {
+        let scene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }.first
+        return scene?.windows.first { $0.isKeyWindow }?.safeAreaInsets.top ?? 59
+    }
+
+    /// The viewer's header as an overlay, not a toolbar
+    /// (Jared, 2026-12-20): the toolbar version failed
+    /// twice over - per-item opacity hid the date pill but
+    /// never the Close and More buttons, and hiding the
+    /// bar itself resized the stage under the photo. As an
+    /// overlay above the pager it is a pure fade: the
+    /// photo stays exactly where it is, and the header is
+    /// what he described it as - a layer floating over the
+    /// image.
+    @ViewBuilder
+    private var viewerHeader: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Button {
+                onExitRequested(0)
+            } label: {
+                Label("Close", systemImage: "xmark")
+                    .labelStyle(.iconOnly)
+            }
+            .buttonStyle(GlassCircleButtonStyle())
+            .foregroundStyle(.white)
+            Spacer()
+            if let shot = selectedShot {
+                ToolbarTitlePill(
+                    title: shot.capturedAt.formatted(date: .abbreviated,
+                                                     time: .shortened),
+                    style: .small)
+            }
+            Spacer()
+            Menu {
+                if let url = shareURLs[selectedID] {
+                    ShareLink(item: url) {
+                        Label("Share", systemImage: "square.and.arrow.up")
+                    }
+                }
+                Divider()
+                Toggle(isOn: $paperSheen) {
+                    Label("Paper sheen", systemImage: "sparkles")
+                }
+                Menu {
+                    Picker("Glint amount", selection: $paperSheenAmount) {
+                        ForEach([1.0, 2.0, 3.0, 5.0, 8.0, 10.0], id: \.self) { pct in
+                            Text("\(Int(pct))%").tag(pct)
+                        }
+                    }
+                } label: {
+                    Label("Glint amount: \(Int(paperSheenAmount.rounded()))%",
+                          systemImage: "dial.medium")
+                }
+                .disabled(!paperSheen)
+                Divider()
+                Button(role: .destructive) {
+                    showDeleteConfirm = true
+                } label: {
+                    Label("Delete image", systemImage: "trash")
+                }
+            } label: {
+                Label("More", systemImage: "ellipsis")
+                    .labelStyle(.iconOnly)
+            }
+            .buttonStyle(GlassCircleButtonStyle())
+            .foregroundStyle(.white)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, topSafeInset + 4)
+        .opacity(chromeHidden ? 0 : 1)
+        .allowsHitTesting(!chromeHidden)
+    }
     var body: some View {
         NavigationStack {
             TabView(selection: $selectedID) {
@@ -279,62 +355,11 @@ struct FilmShotViewer: View {
             // (round 7). The toolbar floats over the image.
             .ignoresSafeArea()
             .background(Color.black.opacity(heroFlying ? Double(heroProgress) : 1))
+            .overlay(alignment: .top) { viewerHeader }
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbarColorScheme(.dark, for: .navigationBar)
-            .toolbarVisibility(chromeHidden ? .hidden : .visible, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Close", systemImage: "xmark") {
-                        onExitRequested(0)
-                    }
-                    .labelStyle(.iconOnly)
-                    .foregroundStyle(.white)
-                }
-                ToolbarItem(placement: .principal) {
-                    if let shot = selectedShot {
-                        ToolbarTitlePill(
-                            title: shot.capturedAt.formatted(date: .abbreviated,
-                                                             time: .shortened),
-                            style: .small)
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        if let url = shareURLs[selectedID] {
-                            ShareLink(item: url) {
-                                Label("Share", systemImage: "square.and.arrow.up")
-                            }
-                        }
-                        Divider()
-                        Toggle(isOn: $paperSheen) {
-                            Label("Paper sheen", systemImage: "sparkles")
-                        }
-                        Menu {
-                            Picker("Glint amount", selection: $paperSheenAmount) {
-                                ForEach([1.0, 2.0, 3.0, 5.0, 8.0, 10.0], id: \.self) { pct in
-                                    Text("\(Int(pct))%").tag(pct)
-                                }
-                            }
-                        } label: {
-                            Label("Glint amount: \(Int(paperSheenAmount.rounded()))%",
-                                  systemImage: "dial.medium")
-                        }
-                        .disabled(!paperSheen)
-                        Divider()
-                        Button(role: .destructive) {
-                            showDeleteConfirm = true
-                        } label: {
-                            Label("Delete image", systemImage: "trash")
-                        }
-                    } label: {
-                        Label("More", systemImage: "ellipsis")
-                            .labelStyle(.iconOnly)
-                    }
-                    .buttonStyle(GlassCircleButtonStyle())
-                    .foregroundStyle(.white)
-                }
-            }
+            .toolbarVisibility(.hidden, for: .navigationBar)
             .alert("Delete this shot?", isPresented: $showDeleteConfirm) {
                 Button("Delete", role: .destructive) {
                     let id = selectedID
@@ -1100,10 +1125,14 @@ private struct FilmShotPage: View {
     /// lens line, the print's size line, then the exposure
     /// strip - ISO, focal length, exposure bias, aperture,
     /// shutter - with the remaining capture facts as rows
-    /// beneath. Everything reads from the shot's own files:
-    /// the negative (the ProRAW DNG) carries the full EXIF
-    /// record, the print file its dimensions and size. Rows
-    /// whose data is absent are simply left out.
+    /// beneath. Sources, in order: the negative files' EXIF
+    /// (the ProRAW DNG first, then Apple's rendering, then
+    /// the companion - the first that actually READS wins,
+    /// not just the first that exists), the print file's
+    /// dimensions and size, and finally the shot's own
+    /// capture record in its diagnostics, which carries the
+    /// device, ISO and shutter the camera reported at the
+    /// moment of capture. Absent data is simply left out.
     private struct CaptureInfo {
         var cameraModel: String? = nil
         var formatBadge: String? = nil
@@ -1112,6 +1141,7 @@ private struct FilmShotPage: View {
         var hasHDR = false
         var strip: [String] = []
         var rows: [(label: String, value: String)] = []
+        var debugSummary = ""
     }
 
     private func cameraDataSection(for shot: FilmShot) -> some View {
@@ -1200,22 +1230,28 @@ private struct FilmShotPage: View {
         .task(id: shot.id) {
             // URLs resolve here (store access); the reads
             // themselves are header-only and run detached.
-            let negativeURL = (shot.dngFilename ?? shot.normalPhotoFilename ?? shot.companionFilename)
-                .flatMap { store.url(for: $0) }
+            let negativeURLs = [shot.dngFilename, shot.normalPhotoFilename, shot.companionFilename]
+                .compactMap { $0 }
+                .map { store.url(for: $0) }
             let printURL = shot.developedFilename.flatMap { store.url(for: $0) }
             let dngURL = shot.dngFilename.flatMap { store.url(for: $0) }
             let isRAW = shot.negativeIsRAW
             let hasHDR = shot.developedHDRFilename != nil
+            let diagnostics = shot.diagnostics
             captureInfo = await Task.detached(priority: .utility) {
-                Self.readCaptureInfo(negativeURL: negativeURL, printURL: printURL,
-                                     dngURL: dngURL, negativeIsRAW: isRAW, hasHDR: hasHDR)
+                Self.readCaptureInfo(negativeURLs: negativeURLs, printURL: printURL,
+                                     dngURL: dngURL, negativeIsRAW: isRAW, hasHDR: hasHDR,
+                                     diagnostics: diagnostics)
             }.value
+            if let captureInfo {
+                AppLogger.shared.log(.info, "Viewer", "captureInfo: \(captureInfo.debugSummary)")
+            }
         }
     }
 
-    private static func readCaptureInfo(negativeURL: URL?, printURL: URL?,
+    private static func readCaptureInfo(negativeURLs: [URL], printURL: URL?,
                                         dngURL: URL?, negativeIsRAW: Bool,
-                                        hasHDR: Bool) -> CaptureInfo {
+                                        hasHDR: Bool, diagnostics: String?) -> CaptureInfo {
         var info = CaptureInfo()
         info.hasHDR = hasHDR
         if negativeIsRAW {
@@ -1237,17 +1273,36 @@ private struct FilmShotPage: View {
             return size
         }
 
-        if let props = properties(of: negativeURL) {
+        // The first negative file whose properties actually
+        // read wins; a file that exists but does not parse
+        // no longer ends the search (the old code picked the
+        // first existing filename and stopped there).
+        var sourceName = "none"
+        var props: [String: Any]? = nil
+        for url in negativeURLs {
+            if let p = properties(of: url) {
+                props = p
+                sourceName = url.lastPathComponent
+                break
+            }
+        }
+
+        var isoText: String? = nil
+        var focalText: String? = nil
+        var evText: String? = nil
+        var fText: String? = nil
+        var shutterText: String? = nil
+        var equivFocal: Int? = nil
+
+        if let props {
             let tiff = props[kCGImagePropertyTIFFDictionary as String] as? [String: Any]
             let exif = props[kCGImagePropertyExifDictionary as String] as? [String: Any]
             info.cameraModel = tiff?[kCGImagePropertyTIFFModel as String] as? String
             let fNumber = exif?[kCGImagePropertyExifFNumber as String] as? Double
             let focal = exif?[kCGImagePropertyExifFocalLength as String] as? Double
             let equiv = exif?[kCGImagePropertyExifFocalLenIn35mmFilm as String] as? Int
+            equivFocal = equiv
 
-            // The lens line, Photos-style: a plain lens name
-            // from the 35mm-equivalent focal length, the
-            // equivalent itself, and the aperture.
             if let equiv {
                 let name = equiv < 18 ? "Ultra Wide Camera"
                     : equiv <= 40 ? "Wide Camera"
@@ -1261,26 +1316,24 @@ private struct FilmShotPage: View {
                 info.lensLine = line
             }
 
-            // The exposure strip, in the Photos order.
             if let iso = (exif?[kCGImagePropertyExifISOSpeedRatings as String] as? [Int])?.first {
-                info.strip.append("ISO \(iso)")
+                isoText = "ISO \(iso)"
             }
             if let equiv {
-                info.strip.append("\(equiv)mm")
+                focalText = "\(equiv)mm"
             } else if let focal {
-                info.strip.append(String(format: "%.0fmm", focal))
+                focalText = String(format: "%.0fmm", focal)
             }
             if let bias = exif?[kCGImagePropertyExifExposureBiasValue as String] as? Double {
-                info.strip.append(String(format: "%+.1fev", bias))
+                evText = String(format: "%+.1fev", bias)
             }
             if let fNumber {
-                info.strip.append(String(format: "f/%.1f", fNumber))
+                fText = String(format: "f/%.1f", fNumber)
             }
             if let seconds = exif?[kCGImagePropertyExifExposureTime as String] as? Double {
-                info.strip.append(stripShutterText(seconds))
+                shutterText = stripShutterText(seconds)
             }
 
-            // The remaining capture facts as rows.
             if let lens = exif?[kCGImagePropertyExifLensModel as String] as? String {
                 info.rows.append(("Lens", lens))
             }
@@ -1303,6 +1356,42 @@ private struct FilmShotPage: View {
             }
         }
 
+        // Fallback: the shot's own capture record, written
+        // into its diagnostics at capture time (device, ISO,
+        // shutter as the camera reported them). Fills only
+        // what EXIF did not provide.
+        func diagValue(_ key: String) -> String? {
+            guard let diagnostics,
+                  let range = diagnostics.range(of: key + "=") else { return nil }
+            let rest = diagnostics[range.upperBound...]
+            guard let first = rest.split(separator: " ").first else { return nil }
+            return String(first)
+        }
+        if isoText == nil, let iso = diagValue("iso") {
+            isoText = "ISO \(iso)"
+        }
+        if shutterText == nil, let dur = diagValue("expDur"),
+           let seconds = Double(dur.dropLast(dur.hasSuffix("s") ? 1 : 0)) {
+            shutterText = stripShutterText(seconds)
+        }
+        if info.lensLine == nil, let device = diagValue("device") {
+            // This phone's lenses (iPhone 16 Pro): the
+            // capture record names the device, the optics
+            // are fixed per device.
+            let lenses: [String: (name: String, mm: Int, f: Double)] = [
+                "wide": ("Wide Camera", 24, 1.78),
+                "tele": ("Telephoto Camera", 120, 2.8),
+                "ultrawide": ("Ultra Wide Camera", 13, 2.2),
+            ]
+            if let lens = lenses[device] {
+                info.lensLine = "\(lens.name) - \(lens.mm) mm f/\(lens.f)"
+                if focalText == nil { focalText = "\(lens.mm)mm" }
+                if fText == nil { fText = "f/\(lens.f)" }
+            }
+        }
+
+        info.strip = [isoText, focalText, evText, fText, shutterText].compactMap { $0 }
+
         if let printProps = properties(of: printURL),
            let w = printProps[kCGImagePropertyPixelWidth as String] as? Int,
            let h = printProps[kCGImagePropertyPixelHeight as String] as? Int {
@@ -1324,6 +1413,9 @@ private struct FilmShotPage: View {
                                                                       countStyle: .file)))
         }
 
+        info.debugSummary = "source=\(sourceName) model=\(info.cameraModel != nil) "
+            + "strip=\(info.strip.count) rows=\(info.rows.count) "
+            + "negatives=\(negativeURLs.count) print=\(printURL != nil)"
         return info
     }
 
