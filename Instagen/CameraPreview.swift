@@ -1210,6 +1210,22 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     dimmed: gaugeIsAuto(kind)
                 )
                 .frame(width: 48, height: 212)
+                // The fall-off the gauge dives under at
+                // the A: a black gradient, clear above the
+                // A and solid through it, so the detents
+                // fade out smoothly as they pass behind the
+                // glyph instead of stopping at a hard edge.
+                Rectangle()
+                    .fill(LinearGradient(
+                        stops: [
+                            .init(color: .black.opacity(0), location: 0),
+                            .init(color: .black.opacity(0.88), location: 0.42),
+                            .init(color: .black, location: 0.58),
+                            .init(color: .black, location: 1)
+                        ],
+                        startPoint: .top, endPoint: .bottom))
+                    .frame(width: 48, height: 94)
+                    .allowsHitTesting(false)
                 Text("A")
                     .font(.system(size: 17, weight: .bold, design: .rounded))
                     .foregroundStyle(gaugeIsAuto(kind) ? Color.orange : Color.white.opacity(0.85))
