@@ -389,8 +389,8 @@ extension FilmStock {
         func layer(_ sensitivity: SIMD3<Float>, speed: Float, dMin: Float, dyeSpread: Float) -> Layer {
             Layer(sensitivity: sensitivity,
                   speed: speed,
-                  crystalDensity: 400,
-                  crystalSize: 1.0,         // ~400 crystals per pixel - the finest
+                  crystalDensity: 729,
+                  crystalSize: 1.35,         // ~400 crystals per pixel - the finest
                                             // population in the library. At the old
                                             // 152/px the grain read as coarse colour
                                             // confetti (Jared, 2026-12-20: "too
@@ -399,6 +399,10 @@ extension FilmStock {
                                             // under the other stocks'. Population
                                             // only: the expected density is analytic,
                                             // so the colour calibration is untouched.
+                                            // Size matches the library-wide 1.35
+                                            // standard (Jared, 2026-12-20, after
+                                            // Ember/Verdant); density carries the
+                                            // population at that size.
                   gamma: 1.22, toe: -1.2, shoulder: -0.1,
                   dMin: dMin, dMax: 2.65,
                   dyeSpread: dyeSpread)
@@ -497,8 +501,8 @@ extension FilmStock {
         func layer(_ sensitivity: SIMD3<Float>, dMin: Float, dyeSpread: Float) -> Layer {
             Layer(sensitivity: sensitivity,
                   speed: 9.0,               // fast stock
-                  crystalDensity: 300,
-                  crystalSize: 1.55,        // big crystals -> ~125 per pixel
+                  crystalDensity: 228,
+                  crystalSize: 1.35,        // big crystals -> ~125 per pixel
                   gamma: 1.3, toe: -1.2, shoulder: -0.1,
                   dMin: dMin, dMax: 2.65,
                   dyeSpread: dyeSpread)
@@ -612,8 +616,8 @@ extension FilmStock {
         func layer(_ sensitivity: SIMD3<Float>, dMin: Float, dyeSpread: Float) -> Layer {
             Layer(sensitivity: sensitivity,
                   speed: 8.0,               // one step down from 800T
-                  crystalDensity: 320,
-                  crystalSize: 1.45,        // ~152 crystals per pixel
+                  crystalDensity: 277,
+                  crystalSize: 1.35,        // ~152 crystals per pixel
                   gamma: 1.45, toe: -1.2, shoulder: -0.1,
                   dMin: dMin, dMax: 2.65,
                   dyeSpread: dyeSpread)
@@ -685,8 +689,8 @@ extension FilmStock {
         func layer(_ sensitivity: SIMD3<Float>, dMin: Float, dyeSpread: Float) -> Layer {
             Layer(sensitivity: sensitivity,
                   speed: 6.5,               // 400-speed photon budget
-                  crystalDensity: 380,
-                  crystalSize: 1.30,        // ~225 crystals per pixel
+                  crystalDensity: 410,
+                  crystalSize: 1.35,        // ~225 crystals per pixel
                   gamma: 1.15, toe: -1.2, shoulder: -0.1,
                   dMin: dMin, dMax: 2.60,
                   dyeSpread: dyeSpread)
@@ -780,8 +784,8 @@ extension FilmStock {
         func layer(_ sensitivity: SIMD3<Float>, dMin: Float, dyeSpread: Float) -> Layer {
             Layer(sensitivity: sensitivity,
                   speed: 8.0,               // Vesper's 640-speed budget
-                  crystalDensity: 320,
-                  crystalSize: 0.725,       // Vesper's 1.45 x his grain 0.5 -> ~609 per pixel
+                  crystalDensity: 1110,
+                  crystalSize: 1.35,       // Vesper's 1.45 x his grain 0.5 -> ~609 per pixel
                   gamma: 1.45, toe: -1.2, shoulder: -0.1,
                   dMin: dMin, dMax: 2.65,
                   dyeSpread: dyeSpread)
@@ -818,8 +822,8 @@ extension FilmStock {
         let silver = Layer(
             sensitivity: SIMD3<Float>(0.30, 0.55, 0.15), // panchromatic, red-shy like classic B&W film
             speed: 7.0,
-            crystalDensity: 420,
-            crystalSize: 1.30,                          // ~248 crystals per pixel
+            crystalDensity: 453,
+                  crystalSize: 1.35,                          // ~248 crystals per pixel
             // Same widened H&D window as the colour stocks
             // (negative-density pass, Part B): the logE axis is
             // recovered exposure and the metering is stock-blind,
@@ -865,8 +869,8 @@ extension FilmStock {
         func layer(_ sensitivity: SIMD3<Float>, dMin: Float, dyeSpread: Float) -> Layer {
             Layer(sensitivity: sensitivity,
                   speed: 8.0,
-                  crystalDensity: 320,
-                  crystalSize: 1.45,        // ~152 crystals per pixel
+                  crystalDensity: 277,
+                  crystalSize: 1.35,        // ~152 crystals per pixel
                   // Same widened H&D window as the other stocks
                   // (negative-density pass, Part B); dMax 2.60
                   // gives spans of 2.20-2.44 across the layers.
@@ -935,8 +939,8 @@ extension FilmStock {
         func layer(_ sensitivity: SIMD3<Float>, dMin: Float, dyeSpread: Float) -> Layer {
             Layer(sensitivity: sensitivity,
                   speed: 6.5,
-                  crystalDensity: 360,
-                  crystalSize: 1.30,        // ~213 crystals per pixel
+                  crystalDensity: 388,
+                  crystalSize: 1.35,        // ~213 crystals per pixel
                   gamma: 1.25, toe: -1.2, shoulder: -0.1,
                   dMin: dMin, dMax: 2.60,
                   dyeSpread: dyeSpread)
@@ -979,8 +983,8 @@ extension FilmStock {
         func layer(_ sensitivity: SIMD3<Float>, dMin: Float, dyeSpread: Float) -> Layer {
             Layer(sensitivity: sensitivity,
                   speed: 5.5,
-                  crystalDensity: 400,
-                  crystalSize: 1.20,        // ~278 crystals per pixel
+                  crystalDensity: 506,
+                  crystalSize: 1.35,        // ~278 crystals per pixel
                   gamma: 1.22, toe: -1.2, shoulder: -0.1,
                   dMin: dMin, dMax: 2.65,
                   dyeSpread: dyeSpread)
@@ -1020,8 +1024,8 @@ extension FilmStock {
         func layer(_ sensitivity: SIMD3<Float>, dMin: Float, dyeSpread: Float) -> Layer {
             Layer(sensitivity: sensitivity,
                   speed: 6.0,
-                  crystalDensity: 340,
-                  crystalSize: 1.40,        // ~173 crystals per pixel
+                  crystalDensity: 316,
+                  crystalSize: 1.35,        // ~173 crystals per pixel
                   gamma: 1.20, toe: -1.2, shoulder: -0.1,
                   dMin: dMin, dMax: 2.55,
                   dyeSpread: dyeSpread)
@@ -1062,8 +1066,8 @@ extension FilmStock {
         func layer(_ sensitivity: SIMD3<Float>, dMin: Float, dyeSpread: Float) -> Layer {
             Layer(sensitivity: sensitivity,
                   speed: 6.2,
-                  crystalDensity: 330,
-                  crystalSize: 1.42,        // ~164 crystals per pixel
+                  crystalDensity: 298,
+                  crystalSize: 1.35,        // ~164 crystals per pixel
                   gamma: 1.05, toe: -1.2, shoulder: -0.1,
                   dMin: dMin, dMax: 2.55,
                   dyeSpread: dyeSpread)
@@ -1104,8 +1108,8 @@ extension FilmStock {
         func layer(_ sensitivity: SIMD3<Float>, dMin: Float, dyeSpread: Float) -> Layer {
             Layer(sensitivity: sensitivity,
                   speed: 4.5,
-                  crystalDensity: 420,
-                  crystalSize: 1.15,        // ~318 crystals per pixel
+                  crystalDensity: 579,
+                  crystalSize: 1.35,        // ~318 crystals per pixel
                   gamma: 1.25, toe: -1.2, shoulder: -0.1,
                   dMin: dMin, dMax: 2.70,
                   dyeSpread: dyeSpread)
@@ -1146,8 +1150,8 @@ extension FilmStock {
         func layer(_ sensitivity: SIMD3<Float>, dMin: Float, dyeSpread: Float) -> Layer {
             Layer(sensitivity: sensitivity,
                   speed: 6.5,
-                  crystalDensity: 350,
-                  crystalSize: 1.38,        // ~184 crystals per pixel
+                  crystalDensity: 335,
+                  crystalSize: 1.35,        // ~184 crystals per pixel
                   gamma: 1.05, toe: -1.2, shoulder: -0.1,
                   dMin: dMin, dMax: 2.45,
                   dyeSpread: dyeSpread)
@@ -1241,7 +1245,7 @@ extension FilmStock {
             sensitivity: SIMD3<Float>(0.34, 0.50, 0.24), // panchromatic, balanced
             speed: 6.5,
             crystalDensity: 380,
-            crystalSize: 1.35,                          // ~208 crystals per pixel
+                  crystalSize: 1.35,                          // ~208 crystals per pixel
             gamma: 1.22, toe: -1.2, shoulder: -0.1,
             dMin: 0.12, dMax: 2.50,
             dyeSpread: 1.2)                             // silver image: almost no cloud spread
@@ -1265,9 +1269,11 @@ extension FilmStock {
             monochrome: true)
     }
 
-    /// Carbon 1600: pushed B&W. A fast, coarse emulsion (260
-    /// at size 1.90 = ~72 crystals per pixel, the coarsest
-    /// grain in the app) driven up a steep H&D (gamma 1.55)
+    /// Carbon 1600: pushed B&W. A fast, sparse emulsion (~72
+    /// crystals per pixel, the strongest grain amount in the
+    /// app; crystal size is the library-standard 1.35 like
+    /// every stock since 2026-12-20) driven up a steep H&D
+    /// (gamma 1.55)
     /// and printed on the hardest paper in the lineup
     /// (DMax 3.2, steepness 3.8) at the darkest key (0.28):
     /// crushed blacks, chalky highlights, mid-tones mostly
@@ -1278,8 +1284,8 @@ extension FilmStock {
         let silver = Layer(
             sensitivity: SIMD3<Float>(0.30, 0.55, 0.15), // Technoir's panchromatic cut
             speed: 11.5,
-            crystalDensity: 260,
-            crystalSize: 1.90,                          // ~72 crystals per pixel
+            crystalDensity: 131,
+                  crystalSize: 1.35,                          // ~72 crystals per pixel
             gamma: 1.55, toe: -1.2, shoulder: -0.1,
             dMin: 0.12, dMax: 2.75,
             dyeSpread: 1.0)                             // hard silver: minimal cloud
@@ -1317,8 +1323,8 @@ extension FilmStock {
         let silver = Layer(
             sensitivity: SIMD3<Float>(0.32, 0.52, 0.20),
             speed: 5.5,
-            crystalDensity: 340,
-            crystalSize: 1.40,                          // ~173 crystals per pixel
+            crystalDensity: 316,
+                  crystalSize: 1.35,                          // ~173 crystals per pixel
             gamma: 1.18, toe: -1.2, shoulder: -0.1,
             dMin: 0.12, dMax: 2.45,
             dyeSpread: 1.3)                             // a slightly softer cloud for the soft look
