@@ -131,7 +131,9 @@ public enum FilmStockID: String, Codable, CaseIterable, Identifiable {
     // Picker order (Dec 16, 2026): declaration order IS the
     // menu order (allCases), arranged so visually similar
     // stocks sit next to each other, all monochrome after all
-    // colour. Cool family first (Glacier -> Vesper -> Verity),
+    // colour. True Color 160 leads (added Dec 19, 2026): it is
+    // the default stock and the neutral reference the others
+    // lean away from. Cool family next (Glacier -> Vesper -> Verity),
     // Tungsten and split-tone Marquee bridging to warm,
     // Verdant's green-gold into neutral Solstice and vivid
     // Solana, then the warm pair Ember -> Impossible, the soft
@@ -140,6 +142,7 @@ public enum FilmStockID: String, Codable, CaseIterable, Identifiable {
     // end. Persistence note: saved rolls store the raw value
     // STRINGS, so reordering declarations is safe - but a raw
     // value must never be RENAMED, or old rolls lose their stock.
+    case trueColor160
     case glacier200D
     case vesper640T
     case verity640
@@ -161,6 +164,7 @@ public enum FilmStockID: String, Codable, CaseIterable, Identifiable {
 
     public var stock: FilmStock {
         switch self {
+        case .trueColor160: return .trueColor160
         case .tungsten800T: return .tungsten800T
         case .vesper640T: return .vesper640T
         case .solstice400D: return .solstice400D

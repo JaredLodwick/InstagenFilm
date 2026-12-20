@@ -334,6 +334,58 @@ extension FilmStock {
 
 extension FilmStock {
 
+    /// True Color 160: the neutral reference stock - colour as
+    /// close to the scene as the simulation honestly gets,
+    /// with the full grain simulation untouched. Ported from
+    /// the GrainEngine desktop calibration (2026-12-17), which
+    /// was built on Vesper 640T's tuned system with the colour
+    /// steering neutralised: the layer speeds are grey-balanced
+    /// (inversely proportional to each layer's neutral
+    /// sensitivity sum, the blue layer anchored at 8.0), so a
+    /// neutral scene records equal effective density in all
+    /// three layers, and the cast target is the calibrated
+    /// (0.65, 1.0, 0.85) that printed the still-life's backdrop
+    /// truly blue and its green bottle green. Halation is a
+    /// whisper (0.15) - present, not a look. The app's default
+    /// stock (Jared, 2026-12-19). Honest limit carried over
+    /// from the desktop calibration: the print model and the
+    /// median solver cap fidelity, so greens can still lean a
+    /// touch warm.
+    public static var trueColor160: FilmStock {
+        func layer(_ sensitivity: SIMD3<Float>, speed: Float, dMin: Float, dyeSpread: Float) -> Layer {
+            Layer(sensitivity: sensitivity,
+                  speed: speed,
+                  crystalDensity: 320,
+                  crystalSize: 1.45,        // ~152 crystals per pixel
+                  gamma: 1.45, toe: -1.2, shoulder: -0.1,
+                  dMin: dMin, dMax: 2.65,
+                  dyeSpread: dyeSpread)
+        }
+        return FilmStock(
+            name: "True Color 160",
+            layers: [
+                layer(SIMD3<Float>(0.14, 0.26, 1.00), speed: 8.0, dMin: 0.45, dyeSpread: 2.0), // blue-sensitive
+                layer(SIMD3<Float>(0.16, 1.00, 0.10), speed: 8.89, dMin: 0.30, dyeSpread: 2.6), // green-sensitive
+                layer(SIMD3<Float>(1.00, 0.18, 0.06), speed: 9.03, dMin: 0.18, dyeSpread: 3.2), // red-sensitive
+            ],
+            halationStrength: 0.15,
+            halationThreshold: 0.92,
+            halationRadius: 40,
+            halationTint: SIMD3<Float>(1.0, 0.32, 0.1),
+            printBalance: SIMD3<Float>(0.064, 0.060, 0.044),
+            paperContrast: 1.1,
+            printLift: 0.0,
+            printToe: 0.15,
+            displayGamma: 2.2,
+            paperDMin: 0.05, paperDMax: 3.1,
+            paperCenter: -2.0, paperSteepness: 3.4,
+            printCastTarget: SIMD3<Float>(0.65, 1.0, 0.85),
+            printKey: 0.30,
+            filmBase: SIMD3<Float>(0.95, 0.55, 0.28),
+            exposureScale: 1.0,
+            monochrome: false)
+    }
+
     /// CineStill 800T-style tungsten colour negative. The look that started
     /// this project: the anti-halation rem-jet layer is removed from the
     /// motion-picture stock this is based on, so halation is strong and
@@ -1217,7 +1269,7 @@ extension FilmStock {
 
     /// All bundled presets, in picker order.
     public static var presets: [FilmStock] {
-        [.tungsten800T, .vesper640T, .solstice400D, .verity640, .technoirBW, .impossible640T,
+        [.trueColor160, .tungsten800T, .vesper640T, .solstice400D, .verity640, .technoirBW, .impossible640T,
          .verdant400D, .glacier200D, .ember250D, .blush320T, .solana100D, .keepsake400,
          .marquee, .argent400, .carbon1600, .umber200]
     }

@@ -170,7 +170,7 @@ final class CameraOrchestrator: NSObject, CameraCoordinating {
         self.cameraEngine = cameraEngine
         self.loadedStockID = FilmStockID(
             rawValue: UserDefaults.standard.string(forKey: Self.loadedStockDefaultsKey) ?? ""
-        ) ?? .tungsten800T
+        ) ?? .trueColor160
         super.init()
 
         engineCancellable = cameraEngine.objectWillChange
