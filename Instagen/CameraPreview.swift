@@ -1193,9 +1193,9 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             .transition(.opacity)
         } else {
             // The ruler runs the column's full height and
-            // the Auto step - an A on an opaque disc - sits
-            // over its bottom end, a fixed distance below
-            // the ruler's centre marker: the detents scroll
+            // the Auto step - a bare A glyph - sits over
+            // its bottom end, a fixed distance below the
+            // ruler's centre marker: the detents scroll
             // underneath both. In Auto the ruler rests at
             // its bottom detent, one step above the A, so
             // sliding down off the end snaps into Auto and
@@ -1214,8 +1214,6 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     .font(.system(size: 17, weight: .bold, design: .rounded))
                     .foregroundStyle(gaugeIsAuto(kind) ? Color.orange : Color.white.opacity(0.85))
                     .frame(width: 44, height: 44)
-                    .background(Color(white: 0.05), in: Circle())
-                    .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 0.6))
                     .contentShape(Circle())
                     .onTapGesture {
                         if gaugePinned {
