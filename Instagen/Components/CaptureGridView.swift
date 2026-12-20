@@ -36,3 +36,39 @@ struct CaptureGridView: View {
         .allowsHitTesting(false)
     }
 }
+
+/// The grid button's glyph: the active style drawn in
+/// miniature (an empty outline for no grid), so the button
+/// shows which style is selected. Line positions match the
+/// overlay's exactly. Strokes take the caller's foreground
+/// style.
+struct CaptureGridGlyph: View {
+    /// 0 = none, 1 = rule of thirds, 2 = golden ratio.
+    var mode: Int
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 3)
+                .stroke(lineWidth: 1.6)
+            if mode != 0 {
+                GeometryReader { geo in
+                    Path { path in
+                        let w = geo.size.width
+                        let h = geo.size.height
+                        let fractions: [CGFloat] = mode == 2
+                            ? [0.382, 0.618]
+                            : [1.0 / 3.0, 2.0 / 3.0]
+                        for f in fractions {
+                            path.move(to: CGPoint(x: w * f, y: 1))
+                            path.addLine(to: CGPoint(x: w * f, y: h - 1))
+                            path.move(to: CGPoint(x: 1, y: h * f))
+                            path.addLine(to: CGPoint(x: w - 1, y: h * f))
+                        }
+                    }
+                    .stroke(lineWidth: 1.1)
+                }
+            }
+        }
+        .frame(width: 20, height: 20)
+    }
+}
