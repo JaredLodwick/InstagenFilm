@@ -345,7 +345,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // dismisses it).
     /// Which control the left-edge notch gauge is showing.
     enum GaugeKind {
-        case grid, exposure, focus, whiteBalance
+        case grid, exposure, iso, focus, whiteBalance
     }
     @State private var activeGauge: GaugeKind? = nil
     @State private var lastGaugeKind: GaugeKind = .grid
@@ -812,6 +812,17 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 gaugeButton(kind: .exposure, systemImage: "camera.aperture",
                             lit: camera.manualExposureEnabled || activeGauge == .exposure,
                             label: "Exposure controls")
+                // Manual ISO: its gauge is the ISO ruler
+                // (third-stops over the device's real ISO
+                // range) with an Auto step. ISO and shutter
+                // share the one manual exposure mode - the
+                // hardware sets them together - so the Auto
+                // step on either gauge returns exposure as a
+                // whole to auto. Lit on the same terms as
+                // the shutter button.
+                gaugeButton(kind: .iso, systemImage: "",
+                            lit: camera.manualExposureEnabled || activeGauge == .iso,
+                            label: "ISO controls", text: "ISO")
                 // Manual focus: its gauge is the lens
                 // ruler with an Auto step. Lit while focus
                 // is manual or its gauge is open.
@@ -1359,7 +1370,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
 
     private func gaugeIsAuto(_ kind: GaugeKind) -> Bool {
         switch kind {
-        case .exposure: return !camera.manualExposureEnabled
+        case .exposure, .iso: return !camera.manualExposureEnabled
         case .focus: return !camera.manualFocusEnabled
         case .whiteBalance: return !camera.manualWBEnabled
         case .grid: return captureGrid == 0
@@ -1367,11 +1378,12 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     }
 
     /// The control's value in ruler units: log2 seconds
-    /// for the shutter, lens position for focus, Kelvin
-    /// for white balance.
+    /// for the shutter, log2 ISO for ISO, lens position
+    /// for focus, Kelvin for white balance.
     private func gaugeValue(_ kind: GaugeKind) -> Double {
         switch kind {
         case .exposure: return log2(max(camera.manualShutterSeconds, 0.0001))
+        case .iso: return log2(max(Double(camera.manualISO), 1))
         case .focus: return Double(camera.manualLensPosition)
         case .whiteBalance: return Double(camera.wbTemperature)
         case .grid: return Double(captureGrid)
@@ -1381,6 +1393,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     private func gaugeRange(_ kind: GaugeKind) -> ClosedRange<Double> {
         switch kind {
         case .exposure: return log2(camera.manualShutterRange.lowerBound)...log2(camera.manualShutterRange.upperBound)
+        case .iso: return log2(Double(camera.manualISORange.lowerBound))...log2(Double(camera.manualISORange.upperBound))
         case .focus: return 0...1
         case .whiteBalance: return 2500...8000
         case .grid: return 0...2
@@ -1389,7 +1402,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
 
     private func gaugePerNotch(_ kind: GaugeKind) -> Double {
         switch kind {
-        case .exposure: return 1.0 / 3.0   // third-stops
+        case .exposure, .iso: return 1.0 / 3.0   // third-stops
         case .focus: return 0.05
         case .whiteBalance: return 50      // Kelvin
         case .grid: return 1
@@ -1398,7 +1411,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
 
     private func gaugeMajorEvery(_ kind: GaugeKind) -> Int {
         switch kind {
-        case .exposure: return 3           // full stops
+        case .exposure, .iso: return 3           // full stops
         case .focus: return 4
         case .whiteBalance: return 10      // 500K
         case .grid: return 1
@@ -1407,7 +1420,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
 
     private func gaugeSetAuto(_ kind: GaugeKind, _ auto: Bool) {
         switch kind {
-        case .exposure: camera.setManualExposureEnabled(!auto)
+        case .exposure, .iso: camera.setManualExposureEnabled(!auto)
         case .focus: camera.setManualFocusEnabled(!auto)
         case .whiteBalance: camera.setManualWBEnabled(!auto)
         case .grid: break
@@ -1424,6 +1437,9 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         switch kind {
         case .exposure:
             camera.manualShutterSeconds = pow(2.0, clamped)
+            camera.applyManualExposure()
+        case .iso:
+            camera.manualISO = Float(pow(2.0, clamped))
             camera.applyManualExposure()
         case .focus:
             camera.manualLensPosition = Float(clamped)
@@ -1443,6 +1459,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 : "No grid"
         case .exposure:
             return gaugeIsAuto(kind) ? "Auto" : shutterText(camera.manualShutterSeconds)
+        case .iso:
+            return gaugeIsAuto(kind) ? "Auto" : "\(Int(camera.manualISO.rounded()))"
         case .focus:
             return gaugeIsAuto(kind) ? "Auto" : lensText(camera.manualLensPosition)
         case .whiteBalance:
@@ -1472,14 +1490,25 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // in the notch; press-drag scrubs it and closes on
     // release.
     @ViewBuilder
-    private func gaugeButton(kind: GaugeKind, systemImage: String, lit: Bool, label: String) -> some View {
+    private func gaugeButton(kind: GaugeKind, systemImage: String, lit: Bool, label: String, text: String? = nil) -> some View {
         GlassContainer(in: Circle(), level: .clear) {
-            Image(systemName: systemImage)
-                .symbolRenderingMode(.hierarchical)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(.primary)
-                .opacity(lit ? 1 : 0.5)
-                .frame(width: 44, height: 44)
+            if let text {
+                // A word-mark button (ISO has no SF Symbol
+                // of its own): the letters ride in the same
+                // glass circle at the same weight.
+                Text(text)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .opacity(lit ? 1 : 0.5)
+                    .frame(width: 44, height: 44)
+            } else {
+                Image(systemName: systemImage)
+                    .symbolRenderingMode(.hierarchical)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .opacity(lit ? 1 : 0.5)
+                    .frame(width: 44, height: 44)
+            }
         }
         .frame(width: 44, height: 44)
         .contentShape(Circle())
