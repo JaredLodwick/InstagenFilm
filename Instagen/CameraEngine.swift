@@ -1320,7 +1320,20 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
     /// adjustment settles.
     func focusAndExpose(at devicePoint: CGPoint) {
         sessionQueue.async { [weak self] in
-            guard let self, let device = self.currentVideoDeviceInput?.device else { return }
+            guard let self, let device = self.currentVideoDeviceInput?.device else {
+                AppLogger.shared.log(.error, "Camera",
+                    "tap focus: no current device input - nothing applied")
+                return
+            }
+            // Logged end to end (2026-12-20): Jared's taps
+            // showed the reticle but the focus never moved,
+            // and every step of this path used to be silent -
+            // the same invisibility that hid the viewer's
+            // missing data table. The log now names the
+            // device, the point, the modes before and after,
+            // and any guard that declines to act.
+            AppLogger.shared.log(.info, "Camera",
+                "tap focus: device=\(device.localizedName) point=(\(String(format: "%.3f", devicePoint.x)), \(String(format: "%.3f", devicePoint.y))) focusMode=\(device.focusMode.rawValue) focusPOI=\(device.isFocusPointOfInterestSupported) exposureMode=\(device.exposureMode.rawValue) exposurePOI=\(device.isExposurePointOfInterestSupported) lens=\(String(format: "%.3f", device.lensPosition))")
             do {
                 try device.lockForConfiguration()
                 if device.focusMode != .locked,
@@ -1329,6 +1342,9 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
                     if device.isFocusModeSupported(.autoFocus) {
                         device.focusMode = .autoFocus
                     }
+                } else {
+                    AppLogger.shared.log(.info, "Camera",
+                        "tap focus: FOCUS HALF DECLINED - focusMode=\(device.focusMode.rawValue) (0 means locked) focusPOI=\(device.isFocusPointOfInterestSupported)")
                 }
                 if device.exposureMode != .custom,
                    device.isExposurePointOfInterestSupported {
@@ -1336,18 +1352,43 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
                     if device.isExposureModeSupported(.autoExpose) {
                         device.exposureMode = .autoExpose
                     }
+                } else {
+                    AppLogger.shared.log(.info, "Camera",
+                        "tap focus: EXPOSURE HALF DECLINED - exposureMode=\(device.exposureMode.rawValue) (3 means custom) exposurePOI=\(device.isExposurePointOfInterestSupported)")
                 }
                 device.unlockForConfiguration()
-            } catch { }
+                AppLogger.shared.log(.info, "Camera",
+                    "tap focus: applied - focusMode now \(device.focusMode.rawValue), exposureMode now \(device.exposureMode.rawValue)")
+            } catch {
+                AppLogger.shared.log(.error, "Camera",
+                    "tap focus: lockForConfiguration failed: \(error)")
+            }
             self.restoreContinuousAfterSettle()
         }
     }
 
-    private func restoreContinuousAfterSettle(attempt: Int = 0) {
-        sessionQueue.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+    /// Restore the continuous modes once the one-shot has
+    /// genuinely settled. The first version checked at
+    /// +0.6s and restored the moment the adjusting flags
+    /// read false - but those flags lag: a one-shot that
+    /// has not yet engaged reads as settled, so the
+    /// restore could switch the mode back before the
+    /// focus ever moved, cancelling the tap (Jared's
+    /// report, 2026-12-20: the reticle showed, the focus
+    /// never adjusted). Now the restore waits out a
+    /// minimum dwell and needs TWO consecutive settled
+    /// readings before it touches the modes.
+    private func restoreContinuousAfterSettle(attempt: Int = 0,
+                                              settledReadings: Int = 0) {
+        sessionQueue.asyncAfter(deadline: .now() + (attempt == 0 ? 1.2 : 0.4)) { [weak self] in
             guard let self, let device = self.currentVideoDeviceInput?.device else { return }
-            if (device.isAdjustingFocus || device.isAdjustingExposure), attempt < 4 {
-                self.restoreContinuousAfterSettle(attempt: attempt + 1)
+            let adjusting = device.isAdjustingFocus || device.isAdjustingExposure
+            if adjusting || settledReadings < 1 {
+                if attempt < 10 {
+                    self.restoreContinuousAfterSettle(
+                        attempt: attempt + 1,
+                        settledReadings: adjusting ? 0 : settledReadings + 1)
+                }
                 return
             }
             do {
@@ -1361,6 +1402,8 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
                     device.exposureMode = .continuousAutoExposure
                 }
                 device.unlockForConfiguration()
+                AppLogger.shared.log(.info, "Camera",
+                    "tap focus: settled, continuous restored - lens=\(String(format: "%.3f", device.lensPosition)) focusMode=\(device.focusMode.rawValue) exposureMode=\(device.exposureMode.rawValue)")
             } catch { }
         }
     }
