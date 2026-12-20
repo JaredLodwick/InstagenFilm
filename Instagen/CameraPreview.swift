@@ -963,9 +963,11 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     }
 
     /// Scrub the open gauge. translationHeight is the
-    /// drag's vertical travel (down positive); slider gauges
-    /// read up as increase, with the Auto step one detent
-    /// below the range minimum.
+    /// drag's vertical travel (down positive); the slider
+    /// gauges move WITH the drag (drag down = value up -
+    /// the detent stream follows the finger, Jared's call
+    /// 2026-12-19), with the Auto step one detent past the
+    /// range minimum.
     private func scrubGauge(_ kind: GaugeKind, translationHeight: CGFloat) {
         if kind == .grid {
             let position = CGFloat(gaugeDragStartGrid) + translationHeight / 64
@@ -977,7 +979,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             }
             return
         }
-        let dy = -translationHeight
+        let dy = translationHeight
         let range = gaugeRange(kind)
         let scale = (range.upperBound - range.lowerBound) / 160
         if gaugeDragStartAuto {
