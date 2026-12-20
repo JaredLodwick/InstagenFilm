@@ -681,12 +681,14 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// Print preview controls: the row inside the viewfinder on
     /// the viewfinder's tool stack (Jared, 2026-12-19): a
     /// vertical stack of buttons in the viewfinder's
-    /// bottom-left corner - histogram on top, then the three
-    /// manual systems as their own buttons (exposure, focus,
-    /// white balance), grid, print preview, and zoom at the
-    /// bottom. (Flash started the day at the stack's top;
-    /// Jared moved it back to the top toolbar's left corner
-    /// the same evening.) The stack's frame
+    /// bottom-left corner - the three manual systems as
+    /// their own buttons (exposure, focus, white balance),
+    /// then grid, print preview, and zoom at the bottom.
+    /// (Flash started the day at the stack's top and the
+    /// histogram toggle under it; Jared moved flash back to
+    /// the top toolbar's left corner and the histogram to
+    /// the viewfinder's top centre, where it is its own
+    /// toggle, the same evening.) The stack's frame
     /// is the viewfinder's own extent, aligned
     /// bottom-leading with 12pt insets, so the buttons
     /// live inside the viewfinder container and follow it
@@ -699,21 +701,6 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     @ViewBuilder
     private func previewControlsOverlay(width: CGFloat, height: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat) -> some View {
         VStack(spacing: 8) {
-                // Live histogram toggle: the feed's RGB
-                // distribution in the viewfinder's top-left.
-                GlassCircleButton(size: 44) {
-                    let generator = UIImpactFeedbackGenerator(style: .medium)
-                    generator.prepare()
-                    generator.impactOccurred()
-                    liveHistogram.toggle()
-                } label: {
-                    Image(systemName: "chart.bar.xaxis")
-                        .symbolRenderingMode(.hierarchical)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .opacity(liveHistogram ? 1 : 0.5)
-                }
-                .accessibilityLabel(liveHistogram ? "Live histogram on" : "Live histogram off")
                 // Manual exposure: opens the panel on the
                 // exposure section. Lit while exposure is
                 // manual or its section is open.
@@ -1191,21 +1178,57 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     .zIndex(0.3)
             }
 
-            // The live histogram, top-left inside the
-            // viewfinder. Its own appear/disappear drives
-            // the engine's frame delivery, so an off
-            // histogram costs nothing.
+            // The live histogram, top centre of the
+            // viewfinder (Jared, 2026-12-19): it is its own
+            // toggle - tapping the open histogram collapses
+            // it into a small glass button at the same spot,
+            // and tapping the button opens it again. The old
+            // toggle button in the tool stack is gone. Its
+            // appear/disappear drives the engine's frame
+            // delivery, so a collapsed histogram costs
+            // nothing. Both states are plain views with tap
+            // gestures, not Buttons: a bare positioned Button
+            // in this overlay loses its taps to the preview's
+            // tap-to-focus (2026-12-15), while a child tap
+            // gesture wins.
             if liveHistogram {
                 HistogramView(red: camera.histogramRed,
                               green: camera.histogramGreen,
                               blue: camera.histogramBlue)
                     .frame(width: 118, height: 38)
-                    .position(x: 71, y: viewFinderTop + 27)
+                    .contentShape(Rectangle())
+                    .position(x: width / 2, y: viewFinderTop + 28)
                     .offset(y: -styleMenuProgress * slideUpDistance)
-                    .allowsHitTesting(false)
                     .zIndex(0.4)
+                    .onTapGesture {
+                        let generator = UIImpactFeedbackGenerator(style: .medium)
+                        generator.prepare()
+                        generator.impactOccurred()
+                        liveHistogram = false
+                    }
                     .onAppear { camera.setHistogramEnabled(true) }
                     .onDisappear { camera.setHistogramEnabled(false) }
+                    .accessibilityLabel("Live histogram - tap to collapse")
+            } else {
+                GlassContainer(in: Circle(), level: .clear) {
+                    Image(systemName: "chart.bar.xaxis")
+                        .symbolRenderingMode(.hierarchical)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .opacity(0.5)
+                        .frame(width: 44, height: 44, alignment: .center)
+                }
+                .contentShape(Circle())
+                .position(x: width / 2, y: viewFinderTop + 28)
+                .offset(y: -styleMenuProgress * slideUpDistance)
+                .zIndex(0.4)
+                .onTapGesture {
+                    let generator = UIImpactFeedbackGenerator(style: .medium)
+                    generator.prepare()
+                    generator.impactOccurred()
+                    liveHistogram = true
+                }
+                .accessibilityLabel("Show live histogram")
             }
 
             // The level gauge, dead centre of the viewfinder.
