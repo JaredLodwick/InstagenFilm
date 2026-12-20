@@ -351,6 +351,10 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     @State private var lastGaugeKind: GaugeKind = .grid
     @State private var gaugePinned = false
     @State private var gaugeFeedback = UISelectionFeedbackGenerator()
+    // The snap-over pop: a small impact when a scrub
+    // crosses between the Auto detent and the manual
+    // gauge, in either direction (Jared, 2026-12-19).
+    @State private var gaugePopFeedback = UIImpactFeedbackGenerator(style: .medium)
     // Scrub captures, taken when a drag starts.
     @State private var gaugeDragStartGrid = 0
     @State private var gaugeDragStartValue = 0.0
@@ -1011,6 +1015,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         gaugeLastNotch = notchIndex(kind, gaugeDragStartValue)
         gaugeDragCaptured = true
         gaugeFeedback.prepare()
+        gaugePopFeedback.prepare()
     }
 
     private func endGaugeDrag() {
@@ -1079,8 +1084,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         let range = gaugeRange(kind)
         if gaugeMomentumOutcomeAuto, value < range.lowerBound - gaugePerNotch(kind) * 3.6 {
             gaugeSetAuto(kind, true)
-            gaugeFeedback.selectionChanged()
-            gaugeFeedback.prepare()
+            gaugePop()
             return
         }
         gaugeApply(kind, min(range.upperBound, max(range.lowerBound, value)))
@@ -1110,30 +1114,31 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         let range = gaugeRange(kind)
         let scale = (range.upperBound - range.lowerBound) / 160
         if gaugeDragStartAuto {
-            if dy > 12 {
-                // Snapped out of the A into the manual
-                // slider: switch to manual and set the
-                // value, rising from the slider's minimum
-                // detent (the tick just above the A).
-                let value = min(range.upperBound, max(range.lowerBound, range.lowerBound + (dy - 12) * scale))
+            if dy > 18 {
+                // Snapped over out of the A into the
+                // manual gauge: switch to manual and set
+                // the value, rising from the slider's
+                // minimum detent (the tick just above
+                // the A) - and keep adjusting in the same
+                // drag.
+                let value = min(range.upperBound, max(range.lowerBound, range.lowerBound + (dy - 18) * scale))
                 gaugeSetAuto(kind, false)
                 gaugeApply(kind, value)
                 gaugeScrubValue = value
                 gaugeLastNotch = notchIndex(kind, value)
-                gaugeFeedback.selectionChanged()
-                gaugeFeedback.prepare()
+                gaugePop()
             } else {
                 gaugeScrubValue = nil
             }
         } else {
             let raw = gaugeDragStartValue + dy * scale
-            if raw < range.lowerBound - 12 * scale {
-                // Scrubbed down past the minimum into the
-                // Auto step.
+            if raw < range.lowerBound - 18 * scale {
+                // Dragged to the very end of the gauge
+                // and kept pulling: snap over into the
+                // fixed Auto option below the range.
                 if !gaugeIsAuto(kind) {
                     gaugeSetAuto(kind, true)
-                    gaugeFeedback.selectionChanged()
-                    gaugeFeedback.prepare()
+                    gaugePop()
                 }
                 gaugeScrubValue = nil
             } else {
@@ -1148,6 +1153,15 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 }
             }
         }
+    }
+
+    /// The snap-over pop: fired when a scrub or a flick
+    /// crosses between the Auto detent and the manual
+    /// gauge, either direction. Distinct from the soft
+    /// notch ticks - a mode change should feel like one.
+    private func gaugePop() {
+        gaugePopFeedback.impactOccurred(intensity: 0.8)
+        gaugePopFeedback.prepare()
     }
 
     private func notchIndex(_ kind: GaugeKind, _ value: Double) -> Int {
