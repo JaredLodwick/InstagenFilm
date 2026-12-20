@@ -10,9 +10,10 @@
 //  gravity-derived horizon angle. When the line lines up
 //  with the spikes, the gauge brightens from 25% to 50%
 //  opacity, ticks a haptic, and fades away; it returns at
-//  25% when the camera drifts off level again. The whole
-//  gauge rotates with the camera chrome (rotationAngle), so
-//  it reads the same in landscape as in portrait.
+//  25% when the camera drifts off level again. The ring and
+//  spikes rotate with the camera chrome (rotationAngle) as
+//  the device crosses orientations; the line does NOT - it
+//  answers to gravity only (see the body for why).
 //
 
 import SwiftUI
@@ -42,22 +43,31 @@ struct LevelGaugeView: View {
     /// its celebration is still the latest.
     @State private var celebration = 0
 
-    /// The inner line's rotation in the gauge's own
-    /// (chrome-rotated) frame, folded into [-90, 90]: a line
-    /// has no head or tail, so 179 degrees is -1 degree.
+    /// The horizon line's own rotation, folded into
+    /// [-90, 90] (a line has no head or tail, so 179 degrees
+    /// is -1 degree). A function of the horizon ONLY - it
+    /// deliberately does not contain rotationAngle.
     ///
-    /// Sign fix (Jared's field test, 2026-12-19): the line
-    /// must COUNTER-rotate the roll - when the device rolls
+    /// Sign (Jared's field test, 2026-12-19): the line must
+    /// COUNTER-rotate the roll - when the device rolls
     /// clockwise by theta, gravity gives horizonAngle =
     /// +theta, and a line drawn at +theta on the screen
     /// rotates WITH the device (at twice the rate against
     /// the world, since the screen itself also turns). The
-    /// line's total on-screen angle has to be -horizonAngle;
-    /// the gauge frame already contributes rotationAngle,
-    /// so the line takes the negative of the sum. The old
-    /// formula composed to +horizonAngle - the line chased
-    /// the device instead of holding the horizon.
-    private var lineAngle: Double {
+    /// line's on-screen angle has to be -horizonAngle.
+    private var lineRotation: Double {
+        var a = -motion.horizonAngle
+        while a > 90 { a -= 180 }
+        while a < -90 { a += 180 }
+        return a
+    }
+
+    /// How far the line sits from the spikes, folded into
+    /// [-90, 90]: zero when they line up. This is what the
+    /// level latch watches. (In landscape the spikes have
+    /// rotated with the chrome, so alignment is measured
+    /// against them, not against the screen's horizontal.)
+    private var deviation: Double {
         var a = -motion.horizonAngle - rotationAngle.degrees
         while a > 90 { a -= 180 }
         while a < -90 { a += 180 }
@@ -66,32 +76,47 @@ struct LevelGaugeView: View {
 
     var body: some View {
         ZStack {
-            // The fixed reference: ring and the two spikes.
-            Circle()
-                .strokeBorder(Color.white, lineWidth: 1.5)
-                .frame(width: 64, height: 64)
-            Capsule()
-                .fill(Color.white)
-                .frame(width: 14, height: 2)
-                .offset(x: -39)
-            Capsule()
-                .fill(Color.white)
-                .frame(width: 14, height: 2)
-                .offset(x: 39)
-            // The horizon line.
+            // The anchored circle: ring and the two spikes.
+            // This group rotates with the camera chrome as
+            // the device crosses orientations.
+            ZStack {
+                Circle()
+                    .strokeBorder(Color.white, lineWidth: 1.5)
+                    .frame(width: 64, height: 64)
+                Capsule()
+                    .fill(Color.white)
+                    .frame(width: 14, height: 2)
+                    .offset(x: -39)
+                Capsule()
+                    .fill(Color.white)
+                    .frame(width: 14, height: 2)
+                    .offset(x: 39)
+            }
+            .rotationEffect(rotationAngle)
+            .animation(.easeInOut, value: rotationAngle)
+            // The horizon line, OUTSIDE the rotating group:
+            // it answers to gravity only. It used to live
+            // inside the group with the chrome angle folded
+            // into its own counter-rotation; the group's
+            // easeInOut and the line's 0.08s linear ran at
+            // different rates, so every orientation change
+            // dragged the line around with the circle for a
+            // few frames before it settled back (Jared's
+            // video, 2026-12-19). Outside the group there is
+            // nothing to settle: gravity is continuous
+            // through an orientation step, so the line
+            // simply never moves.
             Capsule()
                 .fill(Color.white)
                 .frame(width: 52, height: 2)
-                .rotationEffect(.degrees(lineAngle))
-                .animation(.linear(duration: 0.08), value: lineAngle)
+                .rotationEffect(.degrees(lineRotation))
+                .animation(.linear(duration: 0.08), value: lineRotation)
         }
         .frame(width: 92, height: 64)
         .opacity(opacity)
-        .rotationEffect(rotationAngle)
-        .animation(.easeInOut, value: rotationAngle)
         .onAppear { motion.retain() }
         .onDisappear { motion.release() }
-        .onChange(of: lineAngle) { _, angle in
+        .onChange(of: deviation) { _, angle in
             let off = abs(angle)
             if !levelLatch, off <= 1.5 {
                 // Level: brighten, tick, fade away.

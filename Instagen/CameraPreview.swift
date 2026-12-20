@@ -681,10 +681,12 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// Print preview controls: the row inside the viewfinder on
     /// the viewfinder's tool stack (Jared, 2026-12-19): a
     /// vertical stack of buttons in the viewfinder's
-    /// bottom-left corner - flash on top, then histogram,
-    /// the three manual systems as their own buttons
-    /// (exposure, focus, white balance), grid, print
-    /// preview, and zoom at the bottom. The stack's frame
+    /// bottom-left corner - histogram on top, then the three
+    /// manual systems as their own buttons (exposure, focus,
+    /// white balance), grid, print preview, and zoom at the
+    /// bottom. (Flash started the day at the stack's top;
+    /// Jared moved it back to the top toolbar's left corner
+    /// the same evening.) The stack's frame
     /// is the viewfinder's own extent, aligned
     /// bottom-leading with 12pt insets, so the buttons
     /// live inside the viewfinder container and follow it
@@ -697,20 +699,6 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     @ViewBuilder
     private func previewControlsOverlay(width: CGFloat, height: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat) -> some View {
         VStack(spacing: 8) {
-                // Flash: tap cycles the flash modes (moved
-                // here from the top toolbar, 2026-12-19).
-                GlassCircleButton(size: 44) {
-                    let generator = UIImpactFeedbackGenerator(style: .medium)
-                    generator.prepare()
-                    generator.impactOccurred()
-                    camera.toggleFlashMode()
-                } label: {
-                    Image(systemName: camera.flashIcon)
-                        .symbolRenderingMode(.hierarchical)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.primary)
-                }
-                .accessibilityLabel("Flash")
                 // Live histogram toggle: the feed's RGB
                 // distribution in the viewfinder's top-left.
                 GlassCircleButton(size: 44) {
@@ -846,8 +834,25 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     private func topToolbar(width: CGFloat, height: CGFloat, headerHeight: CGFloat, slideUpDistance: CGFloat, viewFinderTop: CGFloat = 62) -> some View {
         ZStack(alignment: .top) {
             HStack(alignment: .top) {
-                // (The flash button moved into the viewfinder
-                // tool stack, 2026-12-19.)
+                // Flash: tap cycles the flash modes, fixed in
+                // the top-left corner. (It spent a few hours
+                // in the viewfinder tool stack on 2026-12-19;
+                // Jared wanted it back here.)
+                GlassCircleButton(size: 44) {
+                    let generator = UIImpactFeedbackGenerator(style: .medium)
+                    generator.prepare()
+                    generator.impactOccurred()
+                    camera.toggleFlashMode()
+                } label: {
+                    Image(systemName: camera.flashIcon)
+                        .symbolRenderingMode(.hierarchical)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .rotationEffect(rotationAngle)
+                        .animation(.easeInOut, value: rotationAngle)
+                }
+                .accessibilityLabel("Flash")
+
                 Spacer()
 
                 // Status pill: recording timer while filming, transient
@@ -1204,11 +1209,20 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             }
 
             // The level gauge, dead centre of the viewfinder.
-            LevelGaugeView(rotationAngle: rotationAngle)
-                .position(x: width / 2, y: viewFinderTop + viewFinderHeight / 2)
-                .offset(y: -styleMenuProgress * slideUpDistance)
-                .allowsHitTesting(false)
-                .zIndex(0.3)
+            // Only while the viewfinder is actually on
+            // screen: the roll and the settings sheet cover
+            // it, and a live gauge under a cover is wasted
+            // motion updates (Jared, 2026-12-19). Removing it
+            // also releases the motion service (its
+            // onDisappear), so it costs nothing while hidden.
+            if !showFilmRoll && !showSettingsSheet {
+                LevelGaugeView(rotationAngle: rotationAngle)
+                    .position(x: width / 2, y: viewFinderTop + viewFinderHeight / 2)
+                    .offset(y: -styleMenuProgress * slideUpDistance)
+                    .allowsHitTesting(false)
+                    .zIndex(0.3)
+                    .transition(.opacity)
+            }
 
             if isZoomSliderVisible {
                 ZoomSlider(camera: camera, isExpanded: $isZoomSliderExpanded, showLabel: false, closeTimer: $zoomCloseTimer)

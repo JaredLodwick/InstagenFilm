@@ -351,6 +351,17 @@ extension FilmStock {
     /// from the desktop calibration: the print model and the
     /// median solver cap fidelity, so greens can still lean a
     /// touch warm.
+    ///
+    /// App retune (same day, first device test): the desktop
+    /// print numbers (key 0.30, paperContrast 1.1, paperDMax
+    /// 3.1) ran far too dark and contrasty under the app
+    /// solver on a dim red-lit interior - the shadow cap drove
+    /// the solved grade to x1.70 and the achieved spread to
+    /// 0.89 against the 0.65 target, posterising the frame
+    /// (shot 52CA7B9A's diagnostics). The print side softens
+    /// to the lineup's norms (key 0.36, contrast 1.0, DMax
+    /// 2.9); the emulsion side (speeds, sensitivities, gamma)
+    /// is untouched, so the colour calibration carries over.
     public static var trueColor160: FilmStock {
         func layer(_ sensitivity: SIMD3<Float>, speed: Float, dMin: Float, dyeSpread: Float) -> Layer {
             Layer(sensitivity: sensitivity,
@@ -373,14 +384,14 @@ extension FilmStock {
             halationRadius: 40,
             halationTint: SIMD3<Float>(1.0, 0.32, 0.1),
             printBalance: SIMD3<Float>(0.064, 0.060, 0.044),
-            paperContrast: 1.1,
+            paperContrast: 1.0,
             printLift: 0.0,
             printToe: 0.15,
             displayGamma: 2.2,
-            paperDMin: 0.05, paperDMax: 3.1,
+            paperDMin: 0.05, paperDMax: 2.9,
             paperCenter: -2.0, paperSteepness: 3.4,
             printCastTarget: SIMD3<Float>(0.65, 1.0, 0.85),
-            printKey: 0.30,
+            printKey: 0.36,
             filmBase: SIMD3<Float>(0.95, 0.55, 0.28),
             exposureScale: 1.0,
             monochrome: false)
