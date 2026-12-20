@@ -324,13 +324,14 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // thirds, 2 = golden ratio. Cycled by the grid button in
     // the viewfinder's control row; persists across launches.
     @AppStorage("settings.captureGrid") private var captureGrid: Int = 0
-    // The grid style selection menu (long-press on the grid
-    // button, Jared 2026-12-19): replaces the tool stack
-    // until the chevron is tapped or three seconds pass with
-    // no selection. Transient - the selection itself lives
+    // The grid option gauge (press-drag on the grid button,
+    // Jared 2026-12-19): while the drag runs, the gauge
+    // rides the viewfinder's bottom edge and the drag scrubs
+    // the selection. Transient - the selection itself lives
     // in captureGrid above.
-    @State private var gridMenuOpen = false
-    @State private var gridMenuCloseTask: Task<Void, Never>?
+    @State private var gridGaugeActive = false
+    @State private var gridDragStart = 0
+    @State private var gridSelectionFeedback = UISelectionFeedbackGenerator()
 
     /// Live histogram in the viewfinder: the raw feed's RGB
     /// distribution (not the print preview's) - the exposure
@@ -709,11 +710,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// them (first on-device test, 2026-12-15).
     @ViewBuilder
     private func previewControlsOverlay(width: CGFloat, height: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat) -> some View {
-        Group {
-            if gridMenuOpen {
-                gridMenuStack
-            } else {
-                VStack(spacing: 8) {
+        VStack(spacing: 8) {
                 // Manual exposure: opens the panel on the
                 // exposure section. Lit while exposure is
                 // manual or its section is open.
@@ -767,21 +764,22 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 }
                 .accessibilityLabel("White balance controls")
                 // Capture grid: a multi-select, not a toggle.
-                // Tap cycles off -> rule of thirds -> golden
-                // ratio; the button shows the active style's
-                // own glyph (dimmed empty outline when off)
-                // and never takes the white on-state or the
-                // close badge. Long-press opens the style
-                // selection menu (gridMenuStack, below), which
-                // replaces the whole stack until it closes.
+                // The button shows the active style's own
+                // glyph (dimmed empty outline when off) and
+                // never takes the white on-state or the close
+                // badge. Tap cycles off -> rule of thirds ->
+                // golden ratio. Press and drag pops the
+                // option gauge up along the viewfinder's
+                // bottom edge (the zoom slider's seat) with
+                // the two style glyphs inside it; the thumb
+                // stays down and scrubs - about 64pt per
+                // step across off / thirds / golden - and the
+                // grid itself updates live; releasing closes
+                // the gauge with the selection standing.
                 // Gesture-driven rather than a Button: a
                 // Button's own press handling swallows
-                // onLongPressGesture entirely (first on-device
-                // test, 2026-12-19 - press-and-hold did
-                // nothing), so the circle is a plain glass
-                // view with tap and long-press gestures; the
-                // tap checks the menu state so a long press's
-                // release does not also cycle.
+                // long-press gestures entirely (on-device,
+                // 2026-12-19).
                 GlassContainer(in: Circle(), level: .clear) {
                     CaptureGridGlyph(mode: captureGrid)
                         .foregroundStyle(.primary)
@@ -794,17 +792,28 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     let generator = UIImpactFeedbackGenerator(style: .medium)
                     generator.prepare()
                     generator.impactOccurred()
-                    if !gridMenuOpen {
-                        captureGrid = (captureGrid + 1) % 3
-                    }
+                    captureGrid = (captureGrid + 1) % 3
                 }
-                .simultaneousGesture(
-                    LongPressGesture(minimumDuration: 0.4)
+                .gesture(
+                    DragGesture(minimumDistance: 12)
+                        .onChanged { value in
+                            if !gridGaugeActive {
+                                gridGaugeActive = true
+                                gridDragStart = captureGrid
+                                gridSelectionFeedback.prepare()
+                            }
+                            let position = CGFloat(gridDragStart) + value.translation.width / 64
+                            let scrubbed = min(2, max(0, Int(position.rounded())))
+                            if scrubbed != captureGrid {
+                                captureGrid = scrubbed
+                                gridSelectionFeedback.selectionChanged()
+                                gridSelectionFeedback.prepare()
+                            }
+                        }
                         .onEnded { _ in
-                            let generator = UIImpactFeedbackGenerator(style: .medium)
-                            generator.prepare()
-                            generator.impactOccurred()
-                            openGridMenu()
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                                gridGaugeActive = false
+                            }
                         }
                 )
                 .accessibilityElement(children: .ignore)
@@ -849,8 +858,6 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                         .foregroundStyle(.primary)
                 }
                 .accessibilityLabel("Zoom")
-                }
-            }
         }
         .padding(.leading, 12)
         .frame(width: width, height: viewFinderHeight, alignment: .leading)
@@ -860,95 +867,6 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         .allowsHitTesting(!camera.isRecordingVideo && !isZoomSliderExpanded)
         .animation(.easeInOut(duration: 0.2), value: isZoomSliderExpanded)
         .zIndex(7)
-    }
-
-    // MARK: - Grid style selection menu
-
-    /// The grid style selection menu (Jared, 2026-12-19,
-    /// modelled on the Instagram camera's layout menu): a
-    /// long-press on the grid button hides every other stack
-    /// button and shows the two styles as labelled rows. The
-    /// active style wears the white on-state with the close
-    /// badge; tapping it again deselects it - no selection at
-    /// all is the "no viewfinder grid" option. The chevron
-    /// closes the menu and keeps the selection; left alone,
-    /// the menu closes itself after three seconds and the
-    /// full stack returns.
-    @ViewBuilder
-    private var gridMenuStack: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            gridOptionRow(style: 1, title: "Rule of thirds")
-            gridOptionRow(style: 2, title: "Golden ratio")
-            // Chevron: close the menu, keep the selection.
-            Button {
-                let generator = UIImpactFeedbackGenerator(style: .medium)
-                generator.prepare()
-                generator.impactOccurred()
-                closeGridMenu()
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Close grid styles")
-        }
-    }
-
-    @ViewBuilder
-    private func gridOptionRow(style: Int, title: String) -> some View {
-        HStack(spacing: 10) {
-            GlassCircleButton(size: 44, isOn: captureGrid == style) {
-                let generator = UIImpactFeedbackGenerator(style: .medium)
-                generator.prepare()
-                generator.impactOccurred()
-                selectGridStyle(style)
-            } label: {
-                CaptureGridGlyph(mode: style)
-                    .foregroundStyle(captureGrid == style ? Color.black : Color.primary)
-            }
-            .accessibilityLabel(title)
-            Text(title)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.45), radius: 3, x: 0, y: 1)
-        }
-    }
-
-    private func openGridMenu() {
-        manualSection = nil
-        withAnimation(.easeInOut(duration: 0.25)) {
-            gridMenuOpen = true
-        }
-        restartGridMenuTimer()
-    }
-
-    private func closeGridMenu() {
-        gridMenuCloseTask?.cancel()
-        withAnimation(.easeInOut(duration: 0.25)) {
-            gridMenuOpen = false
-        }
-    }
-
-    private func selectGridStyle(_ style: Int) {
-        // Tapping the active style turns it off: no selection
-        // is the no-grid option.
-        captureGrid = captureGrid == style ? 0 : style
-        restartGridMenuTimer()
-    }
-
-    private func restartGridMenuTimer() {
-        gridMenuCloseTask?.cancel()
-        gridMenuCloseTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            if !Task.isCancelled {
-                withAnimation(.easeInOut(duration: 0.25)) {
-                    gridMenuOpen = false
-                }
-            }
-        }
     }
 
     // The PRINT PREVIEW badge that used to pin to the
@@ -1385,6 +1303,32 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     .frame(width: width)
                     .position(x: width / 2, y: viewFinderTop + viewFinderHeight - 18)
                     .zIndex(5)
+            }
+
+            // The grid option gauge, in the zoom slider's
+            // seat while the grid button is press-dragged:
+            // the two style glyphs inside the shape, the
+            // selection's name above it. Display only - the
+            // button's drag (in the tool stack) drives it.
+            if gridGaugeActive && !isZoomSliderVisible {
+                OptionGauge(
+                    items: [
+                        OptionGaugeItem(label: "Rule of thirds") {
+                            CaptureGridGlyph(mode: 1)
+                        },
+                        OptionGaugeItem(label: "Golden ratio") {
+                            CaptureGridGlyph(mode: 2)
+                        }
+                    ],
+                    selection: captureGrid - 1,
+                    label: captureGrid == 1 ? "Rule of thirds"
+                        : captureGrid == 2 ? "Golden ratio"
+                        : "No grid"
+                )
+                .frame(width: width)
+                .position(x: width / 2, y: viewFinderTop + viewFinderHeight - 18)
+                .zIndex(5)
+                .allowsHitTesting(false)
             }
 
             previewControlsOverlay(
