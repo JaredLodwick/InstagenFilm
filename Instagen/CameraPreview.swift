@@ -384,6 +384,12 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // 2026-12-19). Every interaction re-arms this token;
     // only the latest arm can fire.
     @State private var gaugeCloseToken = UUID()
+    // The gauge contents' own opacity, driven separately
+    // so a close can fade the contents out BEFORE the
+    // notch background collapses (Jared's video,
+    // 2026-12-19: the ruler and label outlived the
+    // notch).
+    @State private var gaugeContentsOpacity: Double = 1
 
     /// Live histogram in the viewfinder: the raw feed's RGB
     /// distribution (not the print preview's) - the exposure
@@ -713,11 +719,13 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     isGaugeNotchWidthExpanded = true
                 }
             } else {
-                // Close: depth, then width.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                // Close: depth, then width - nearly
+                // immediate now, because closeGauge already
+                // faded the contents out before this fired.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
                     isGaugeNotchDepthExpanded = false
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
                     isGaugeNotchWidthExpanded = false
                 }
             }
@@ -958,6 +966,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     private func openGauge(_ kind: GaugeKind, pinned: Bool) {
         lastGaugeKind = kind
         gaugePinned = pinned
+        gaugeContentsOpacity = 1
         withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
             activeGauge = kind
         }
@@ -998,14 +1007,28 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
 
     private func closeGauge() {
         gaugeCloseToken = UUID()
+        let token = gaugeCloseToken
         gaugeMomentumValue = nil
         gaugeMomentumToken = UUID()
         gaugeSwitchToAuto = nil
         gaugePinned = false
         gaugeScrubValue = nil
         gaugeDragCaptured = false
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-            activeGauge = nil
+        // Contents first, background second - the reverse
+        // of the open. The contents fade out fast; only
+        // then does activeGauge go nil, which starts the
+        // notch's collapse choreography. (Before this, the
+        // notch could finish closing while the ruler and
+        // label were still fading - Jared's video,
+        // 2026-12-19.)
+        withAnimation(.easeOut(duration: 0.15)) {
+            gaugeContentsOpacity = 0
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+            guard gaugeCloseToken == token else { return }
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                activeGauge = nil
+            }
         }
     }
 
@@ -1120,7 +1143,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     private func startMomentum(_ kind: GaugeKind, velocityY: CGFloat) -> Bool {
         let range = gaugeRange(kind)
         let perNotch = gaugePerNotch(kind)
-        let scale = (range.upperBound - range.lowerBound) / 160
+        let scale = gaugeScale(kind)
         let velocity = Double(velocityY) * scale
         guard abs(velocity) > perNotch * 3 else { return false }
         let start = gaugeValue(kind)
@@ -1179,7 +1202,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         }
         let dy = translationHeight
         let range = gaugeRange(kind)
-        let scale = (range.upperBound - range.lowerBound) / 160
+        let scale = gaugeScale(kind)
         if gaugeDragStartAuto {
             if gaugeIsAuto(kind) {
                 if dy > 50 {
@@ -1301,6 +1324,18 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     private func gaugePop() {
         gaugePopFeedback.impactOccurred(intensity: 0.8)
         gaugePopFeedback.prepare()
+    }
+
+    /// Value units per point of finger travel at a true
+    /// 1:1: the detents sit 5pt apart, so one detent
+    /// (perNotch of value) per 5pt of drag keeps the
+    /// detent that started under the finger under the
+    /// finger. (The old constant - the whole range over a
+    /// fixed 160pt - was effectively tuned on the shutter
+    /// range and made white balance run ~3.4x fast and
+    /// focus ~0.6x slow; Jared's video, 2026-12-19.)
+    private func gaugeScale(_ kind: GaugeKind) -> Double {
+        gaugePerNotch(kind) / 5
     }
 
     private func notchIndex(_ kind: GaugeKind, _ value: Double) -> Int {
@@ -1470,6 +1505,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             .position(x: 24, y: centerY)
             .zIndex(6)
             .allowsHitTesting(gaugePinned)
+            .opacity(gaugeContentsOpacity)
             .transition(.opacity)
         } else {
             // The A is a detent IN the stream, 36pt
@@ -1541,6 +1577,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             .position(x: 24, y: centerY)
             .zIndex(6)
             .allowsHitTesting(gaugePinned)
+            .opacity(gaugeContentsOpacity)
             .transition(.opacity)
             // While pinned, the ruler itself is draggable:
             // scrub, release, and the gauge closes on the
@@ -1565,6 +1602,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             .position(x: 60 + 90, y: centerY)
             .zIndex(6)
             .allowsHitTesting(false)
+            .opacity(gaugeContentsOpacity)
             .transition(.opacity)
     }
 
