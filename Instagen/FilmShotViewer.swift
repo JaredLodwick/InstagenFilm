@@ -1846,7 +1846,11 @@ private struct FilmShotPage: View {
 ///   releasing deep enough hands the page the same exit the
 ///   pull-down uses, so the hero flies the print home;
 /// - while zoomed, the same one-finger pan moves the image
-///   instead of the page.
+///   instead of the page;
+/// - tap, press again and hold, then slide zooms one-handed:
+///   up is in, down is out, measured from where the second
+///   press landed, centred on the viewport, with no
+///   on-screen control (Jared, 2026-12-20).
 struct FilmStageView: UIViewRepresentable {
     let url: URL?
     /// Shown from the first frame while the real file decodes
@@ -1939,6 +1943,21 @@ struct FilmStageView: UIViewRepresentable {
         view.addGestureRecognizer(doubleTap)
         coordinator.doubleTapGesture = doubleTap
 
+        // The tap-hold-slide zoom. The double tap and the
+        // pan both wait for it to fail: a plain double tap
+        // (second press released without a slide) fails it
+        // and still zooms in steps, and a plain drag fails
+        // it fast - the first press moving, or never
+        // lifting - and still drags.
+        let tapDrag = TapDragZoomGestureRecognizer(
+            target: coordinator,
+            action: #selector(Coordinator.handleTapDragZoom(_:)))
+        tapDrag.delegate = coordinator
+        view.addGestureRecognizer(tapDrag)
+        coordinator.tapDragGesture = tapDrag
+        doubleTap.require(toFail: tapDrag)
+        pan.require(toFail: tapDrag)
+
         let singleTap = UITapGestureRecognizer(target: coordinator,
                                                action: #selector(Coordinator.handleSingleTap(_:)))
         singleTap.numberOfTapsRequired = 1
@@ -1946,6 +1965,11 @@ struct FilmStageView: UIViewRepresentable {
         // The single tap fires only once a double tap has
         // failed: a zoom leaves the chrome exactly as it was.
         singleTap.require(toFail: doubleTap)
+        // And for the tap-drag zoom: when it begins, the
+        // double tap fails - without this, that failure
+        // would release the single tap mid-slide and toggle
+        // the chrome under the user's thumb.
+        singleTap.require(toFail: tapDrag)
         view.addGestureRecognizer(singleTap)
         coordinator.singleTapGesture = singleTap
 
@@ -1978,6 +2002,7 @@ struct FilmStageView: UIViewRepresentable {
         weak var pinchGesture: UIPinchGestureRecognizer?
         weak var doubleTapGesture: UITapGestureRecognizer?
         weak var singleTapGesture: UITapGestureRecognizer?
+        weak var tapDragGesture: TapDragZoomGestureRecognizer?
         private var interactionEnabled = true
         private var loadedURL: URL?
         private var image: UIImage?
@@ -2101,6 +2126,7 @@ struct FilmStageView: UIViewRepresentable {
             panGesture?.isEnabled = enabled
             pinchGesture?.isEnabled = enabled
             doubleTapGesture?.isEnabled = enabled
+            tapDragGesture?.isEnabled = enabled
             applyPagerLock()
             updateSheen()
         }
@@ -2384,7 +2410,7 @@ struct FilmStageView: UIViewRepresentable {
         private func applyPagerLock() {
             guard parent.isSelectedPage else { return }
             let want = isZoomed || !interactionEnabled
-                || pinchInFlight || direction == .vertical
+                || pinchInFlight || tapDragInFlight || direction == .vertical
             guard want != pagerLocked else { return }
             pagerLocked = want
             if pagerScrollView == nil {
@@ -2526,6 +2552,48 @@ struct FilmStageView: UIViewRepresentable {
             }
         }
 
+        /// Whether a tap-drag zoom is between its slide
+        /// start and its release: part of the pager lock
+        /// state, like pinchInFlight, so the pager is held
+        /// from the slide's first frame.
+        private var tapDragInFlight = false
+        private var tapDragStartScale: CGFloat = 1
+
+        @objc func handleTapDragZoom(_ gesture: TapDragZoomGestureRecognizer) {
+            guard let view = gesture.view else { return }
+            switch gesture.state {
+            case .began:
+                endPresentationTracking()
+                tapDragStartScale = zoomScale
+                if dismissScale < 1 { clearDismiss(instant: true) }
+                tapDragInFlight = true
+                applyPagerLock()
+            case .changed:
+                // Up is in, down is out, measured from
+                // where the second press landed - sliding
+                // back to that point returns to the zoom
+                // the gesture started at. Exponential, a
+                // doubling per 140 points, so the whole
+                // range stays reachable in a thumb's travel.
+                // Centred on the viewport, not the touch
+                // (Jared, 2026-12-20).
+                let dy = gesture.startLocation.y - gesture.currentLocation.y
+                let target = tapDragStartScale * pow(2, dy / 140)
+                setZoom(target, anchoredAt: CGPoint(x: view.bounds.midX,
+                                                    y: view.bounds.midY))
+            case .ended, .cancelled, .failed:
+                tapDragInFlight = false
+                if zoomScale <= 1.02 {
+                    resetZoom(animated: true)
+                } else {
+                    clampCenter(animated: true)
+                }
+                applyPagerLock()
+            default:
+                break
+            }
+        }
+
         @objc func handleSingleTap(_ gesture: UITapGestureRecognizer) {
             // Only in the fixed photo mode: in DETAILS the
             // stage stands down and taps belong to the scroll.
@@ -2564,9 +2632,163 @@ struct FilmStageView: UIViewRepresentable {
                 || other is UIPinchGestureRecognizer {
                 return true
             }
+            // The tap-drag zoom owns its touches outright
+            // (the pan and the taps already wait on its
+            // failure through require(toFail:)).
+            if gestureRecognizer is TapDragZoomGestureRecognizer
+                || other is TapDragZoomGestureRecognizer {
+                return false
+            }
             if direction == .vertical { return false }
             return true
         }
+    }
+}
+
+/// Tap, then press again and hold, then slide: the second
+/// press's landing point is the zero, sliding up zooms in
+/// and sliding down zooms out - a one-thumb zoom with no
+/// on-screen control (Jared, 2026-12-20). The recognizer
+/// stays possible until the second press actually slides,
+/// so a plain double tap fails it (the second press lifts
+/// without sliding) and reaches the double-tap recognizer,
+/// and a plain drag fails it fast (the first press moves,
+/// or is held past a tap's length) and reaches the pan.
+final class TapDragZoomGestureRecognizer: UIGestureRecognizer {
+    /// Where the second press landed - the gesture's zero.
+    private(set) var startLocation: CGPoint = .zero
+    /// The second press's current point.
+    private(set) var currentLocation: CGPoint = .zero
+
+    private enum Phase { case idle, firstDown, awaitingSecond, secondDown, sliding }
+    private var phase: Phase = .idle
+    private var firstLocation: CGPoint = .zero
+    private var firstUpTime: TimeInterval = 0
+    private var timer: DispatchWorkItem?
+
+    private func cancelTimer() {
+        timer?.cancel()
+        timer = nil
+    }
+
+    private func armTimer(_ delay: TimeInterval, _ fire: @escaping () -> Void) {
+        cancelTimer()
+        let item = DispatchWorkItem { fire() }
+        timer = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        guard let view else { return }
+        if touches.count > 1 || (event.allTouches?.count ?? 0) > 1 {
+            // A second finger is pinch territory.
+            if phase == .sliding {
+                state = .cancelled
+            } else if phase != .idle {
+                phase = .idle
+                state = .failed
+            }
+            return
+        }
+        guard let touch = touches.first else { return }
+        let point = touch.location(in: view)
+        switch phase {
+        case .idle:
+            phase = .firstDown
+            firstLocation = point
+            // A press that never lifts is not a tap: fail,
+            // so a hold-then-drag is not held up by us.
+            armTimer(0.3) { [weak self] in
+                guard let self, self.phase == .firstDown else { return }
+                self.phase = .idle
+                self.state = .failed
+            }
+        case .awaitingSecond:
+            cancelTimer()
+            let near = hypot(point.x - firstLocation.x,
+                             point.y - firstLocation.y) <= 60
+            if event.timestamp - firstUpTime <= 0.4, near {
+                phase = .secondDown
+                startLocation = point
+                currentLocation = point
+            } else {
+                phase = .idle
+                state = .failed
+            }
+        default:
+            break
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        guard let view, let touch = touches.first else { return }
+        let point = touch.location(in: view)
+        switch phase {
+        case .firstDown:
+            if hypot(point.x - firstLocation.x,
+                     point.y - firstLocation.y) > 12 {
+                cancelTimer()
+                phase = .idle
+                state = .failed
+            }
+        case .secondDown:
+            currentLocation = point
+            if hypot(point.x - startLocation.x,
+                     point.y - startLocation.y) > 8 {
+                phase = .sliding
+                state = .began
+            }
+        case .sliding:
+            currentLocation = point
+            state = .changed
+        default:
+            break
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        switch phase {
+        case .firstDown:
+            cancelTimer()
+            phase = .awaitingSecond
+            firstUpTime = event.timestamp
+            armTimer(0.4) { [weak self] in
+                guard let self, self.phase == .awaitingSecond else { return }
+                self.phase = .idle
+                self.state = .failed
+            }
+        case .secondDown:
+            // A clean second tap: fail, so the double-tap
+            // recognizer can have it.
+            phase = .idle
+            state = .failed
+        case .sliding:
+            phase = .idle
+            state = .ended
+        default:
+            break
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        cancelTimer()
+        if phase == .sliding {
+            phase = .idle
+            state = .cancelled
+        } else if phase != .idle {
+            phase = .idle
+            state = .failed
+        }
+    }
+
+    override func reset() {
+        super.reset()
+        cancelTimer()
+        phase = .idle
     }
 }
 
