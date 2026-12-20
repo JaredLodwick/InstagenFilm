@@ -45,8 +45,20 @@ struct LevelGaugeView: View {
     /// The inner line's rotation in the gauge's own
     /// (chrome-rotated) frame, folded into [-90, 90]: a line
     /// has no head or tail, so 179 degrees is -1 degree.
+    ///
+    /// Sign fix (Jared's field test, 2026-12-19): the line
+    /// must COUNTER-rotate the roll - when the device rolls
+    /// clockwise by theta, gravity gives horizonAngle =
+    /// +theta, and a line drawn at +theta on the screen
+    /// rotates WITH the device (at twice the rate against
+    /// the world, since the screen itself also turns). The
+    /// line's total on-screen angle has to be -horizonAngle;
+    /// the gauge frame already contributes rotationAngle,
+    /// so the line takes the negative of the sum. The old
+    /// formula composed to +horizonAngle - the line chased
+    /// the device instead of holding the horizon.
     private var lineAngle: Double {
-        var a = motion.horizonAngle - rotationAngle.degrees
+        var a = -motion.horizonAngle - rotationAngle.degrees
         while a > 90 { a -= 180 }
         while a < -90 { a += 180 }
         return a
