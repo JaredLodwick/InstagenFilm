@@ -332,23 +332,57 @@ public extension View {
 
 // Common circle button wrapper: places the label centered inside a glass circle and sizes to 44x44 by default.
 // Updated to support presets via the existing GlassContainer initializer.
+//
+// Toggle on/off states (Jared, 2026-12-19, modelled on the
+// Instagram camera's active-effect button): with `isOn` the
+// button renders as white frosted glass - the caller pairs it
+// with a black label - and carries a small close badge at its
+// bottom-right corner: a black circle with a white x, riding
+// on the button's rim. The badge is part of the button's tap
+// target; tapping anywhere on the button toggles it off.
 public struct GlassCircleButton<Label: View>: View {
     let size: CGFloat
+    let isOn: Bool
     let action: () -> Void
     @ViewBuilder let label: () -> Label
 
-    public init(size: CGFloat = 44, action: @escaping () -> Void, @ViewBuilder label: @escaping () -> Label) {
+    public init(size: CGFloat = 44, isOn: Bool = false, action: @escaping () -> Void, @ViewBuilder label: @escaping () -> Label) {
         self.size = size
+        self.isOn = isOn
         self.action = action
         self.label = label
     }
 
     public var body: some View {
         Button(action: action) {
-            GlassContainer(in: Circle(), level: .clear) {
-                ZStack { label() }
-                    .frame(width: size, height: size, alignment: .center)
+            ZStack {
+                if isOn {
+                    GlassContainer(in: Circle(), tint: Color.white.opacity(0.72)) {
+                        ZStack { label() }
+                            .frame(width: size, height: size, alignment: .center)
+                    }
+                } else {
+                    GlassContainer(in: Circle(), level: .clear) {
+                        ZStack { label() }
+                            .frame(width: size, height: size, alignment: .center)
+                    }
+                }
+                if isOn {
+                    // Close badge: black circle, white x,
+                    // centred on the rim at the bottom-right.
+                    Circle()
+                        .fill(Color.black)
+                        .frame(width: 18, height: 18)
+                        .overlay(
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.white)
+                        )
+                        .offset(x: size * 0.30, y: size * 0.30)
+                        .transition(.scale.combined(with: .opacity))
+                }
             }
+            .frame(width: size, height: size, alignment: .center)
         }
         .buttonStyle(.plain)
         .contentShape(Rectangle())

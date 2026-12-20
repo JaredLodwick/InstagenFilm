@@ -772,17 +772,24 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                                     : captureGrid == 1 ? "Capture grid: rule of thirds"
                                     : "Capture grid: golden ratio")
                 // Print preview toggle: the viewfinder shows the
-                // loaded stock's approximate print.
-                GlassCircleButton(size: 44) {
+                // loaded stock's approximate print. On state
+                // (Jared, 2026-12-19): white frosted glass,
+                // black icon, and the close badge at the
+                // button's bottom-right corner - the shared
+                // GlassCircleButton isOn treatment. Nothing
+                // else in the stack hides while it is on.
+                GlassCircleButton(size: 44, isOn: printPreviewEnabled) {
                     let generator = UIImpactFeedbackGenerator(style: .medium)
                     generator.prepare()
                     generator.impactOccurred()
-                    printPreviewEnabled.toggle()
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        printPreviewEnabled.toggle()
+                    }
                 } label: {
                     Image(systemName: printPreviewEnabled ? "eye.fill" : "eye")
                         .symbolRenderingMode(.hierarchical)
                         .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(printPreviewEnabled ? .black : .primary)
                 }
                 .accessibilityLabel(printPreviewEnabled ? "Print preview on" : "Print preview off")
                 // Zoom: the stack's bottom button; cycles
