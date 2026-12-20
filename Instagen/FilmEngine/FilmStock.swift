@@ -352,7 +352,7 @@ extension FilmStock {
     /// median solver cap fidelity, so greens can still lean a
     /// touch warm.
     ///
-    /// App retune (same day, first device test): the desktop
+    /// App retune (same day, first device tests): the desktop
     /// print numbers (key 0.30, paperContrast 1.1, paperDMax
     /// 3.1) ran far too dark and contrasty under the app
     /// solver on a dim red-lit interior - the shadow cap drove
@@ -362,13 +362,34 @@ extension FilmStock {
     /// to the lineup's norms (key 0.36, contrast 1.0, DMax
     /// 2.9); the emulsion side (speeds, sensitivities, gamma)
     /// is untouched, so the colour calibration carries over.
+    ///
+    /// Gamma correction (same evening, after the A/B): the
+    /// desktop gamma (1.45, Vesper's night slope) starves
+    /// this emulsion's shadow and midtone densities in warm
+    /// light - its pure sensitivities already gather less
+    /// red-heavy light in the blue and green layers than the
+    /// lineup's cross-talky ones, and at t < 1 the steep
+    /// gamma shrinks what density remains (t^1.45 << t^1.3).
+    /// On the identical capture (seed-matched re-develops,
+    /// shots 602B1291 / 9B77CEF3) Tungsten's negative carried
+    /// lum eff 0.110 / 0.404 / 1.158 and solved at grade
+    /// x1.24, while True Color's carried 0.072 / 0.264 /
+    /// 0.929 and hit the x2.00 grade clamp, crushing the
+    /// median to ~0.05 display. Gamma drops to 1.22
+    /// (Glacier's slope) to lift the foot of the curve; the
+    /// sensitivities, speeds and cast target - the colour
+    /// calibration - are unchanged. Jared's brief for the
+    /// stock (2026-12-19): the same colour space as the
+    /// scene, or very close to it, just filmic - the
+    /// delta-vs-normal line in the diagnostics is the
+    /// tuning signal for the colour trim that follows.
     public static var trueColor160: FilmStock {
         func layer(_ sensitivity: SIMD3<Float>, speed: Float, dMin: Float, dyeSpread: Float) -> Layer {
             Layer(sensitivity: sensitivity,
                   speed: speed,
                   crystalDensity: 320,
                   crystalSize: 1.45,        // ~152 crystals per pixel
-                  gamma: 1.45, toe: -1.2, shoulder: -0.1,
+                  gamma: 1.22, toe: -1.2, shoulder: -0.1,
                   dMin: dMin, dMax: 2.65,
                   dyeSpread: dyeSpread)
         }
