@@ -475,6 +475,17 @@ public final class DevelopmentQueue: ObservableObject {
     /// Serial by design: one development at a time (engine constraint,
     /// and full-sensor buffers are large).
     private let workQueue = DispatchQueue(label: "film.lab.development")
+    /// File preparation for fresh captures (negative,
+    /// companion, preview writes) runs on its own queue so a
+    /// shot's files - and its row in the roll - land within a
+    /// few hundred milliseconds of the shutter, even while
+    /// another shot is mid-development on the work queue.
+    /// Developments themselves stay strictly serial, first
+    /// in first out (Jared, 2026-12-19: a three-shot burst
+    /// showed only the developing shot in the roll; the
+    /// others appeared one by one as each finished, because
+    /// the store insert waited for the head of the queue).
+    private let prepQueue = DispatchQueue(label: "film.lab.prep")
 
     // MARK: Capture-first priority
 
@@ -561,9 +572,12 @@ public final class DevelopmentQueue: ObservableObject {
     private struct PendingWork {
         var shot: FilmShot
         /// Capture payload, present only for fresh enqueues: the files
-        /// are written when the item reaches the head of the queue, and
-        /// the shot is inserted into the store only after its negative
-        /// exists on disk (so a kill in between leaves no phantom row).
+        /// are written on the prep queue as soon as the capture is
+        /// submitted, and the shot is inserted into the store right
+        /// after its negative exists on disk (so a kill in between
+        /// leaves no phantom row) - promptly, not at the head of
+        /// the development queue, so waiting shots are visible in
+        /// the roll while they wait.
         var rawData: Data?
         var companionImage: UIImage?
         /// Apple's processed photo as delivered, present only for
@@ -693,6 +707,27 @@ public final class DevelopmentQueue: ObservableObject {
     // MARK: Work loop (workQueue only below this line, except store hops)
 
     private func submit(_ work: PendingWork) {
+        if work.filesReady {
+            enqueuePending(work)
+            return
+        }
+        // Fresh capture: write its files and put it in the
+        // roll NOW, on the prep queue - never behind a
+        // development already running on the work queue.
+        prepQueue.async(qos: currentQoS) { [weak self] in
+            guard let self else { return }
+            var work = work
+            self.materializeFiles(for: &work)
+            let shot = work.shot
+            self.onMainSync { [store] in store.insert(shot) }
+            work.filesReady = true
+            self.enqueuePending(work)
+        }
+    }
+
+    /// Append a files-ready work item to the development
+    /// queue and kick the loop. Work-queue state only.
+    private func enqueuePending(_ work: PendingWork) {
         workQueue.async(qos: currentQoS) { [weak self] in
             guard let self else { return }
             guard !self.submittedIDs.contains(work.shot.id) else { return }
@@ -739,12 +774,9 @@ public final class DevelopmentQueue: ObservableObject {
         isProcessing = true
         var work = pending.removeFirst()
 
-        if !work.filesReady {
-            materializeFiles(for: &work)
-            let shot = work.shot
-            onMainSync { [store] in store.insert(shot) }
-        }
-
+        // Files are always ready here: fresh captures are
+        // materialized and inserted by submit's prep step
+        // before they ever join this queue.
         if develop(work.shot, attempts: work.attempts) {
             // Transient engine failure: requeue at the head for a retry
             // instead of failing the shot.
