@@ -641,12 +641,19 @@ private struct FilmShotPage: View {
             // zip). The read is header-only and fills the
             // state the record's camera section renders.
             if let shot {
+                // self.store, explicitly: the share work
+                // below declares a local `let store` later
+                // in this same closure, which shadows the
+                // property for the whole scope - a bare
+                // `store` here reads as a capture of that
+                // not-yet-declared local and does not
+                // compile (Jared's build, 2026-12-20).
                 let negativeURLs = [shot.dngFilename, shot.normalPhotoFilename,
                                     shot.companionFilename]
                     .compactMap { $0 }
-                    .map { store.url(for: $0) }
-                let printURL = shot.developedFilename.flatMap { store.url(for: $0) }
-                let dngURL = shot.dngFilename.flatMap { store.url(for: $0) }
+                    .map { self.store.url(for: $0) }
+                let printURL = shot.developedFilename.flatMap { self.store.url(for: $0) }
+                let dngURL = shot.dngFilename.flatMap { self.store.url(for: $0) }
                 let captureRecord = shot.captureInfo
                 captureInfo = await Task.detached(priority: .utility) {
                     Self.readCaptureInfo(negativeURLs: negativeURLs,
