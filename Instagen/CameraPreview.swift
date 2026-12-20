@@ -227,17 +227,29 @@ private struct InverseRoundedRectMask: View, Animatable {
     var notchWidthFraction: CGFloat = 0.65
     var outerHalfWidth: CGFloat = 155
     var innerHalfWidth: CGFloat = 90
+    var leftNotchDepth: CGFloat = 0
+    var leftOuterHalfHeight: CGFloat = 20
+    var leftInnerHalfHeight: CGFloat = 5
 
-    // Animate Y, Height, bottom corner radius, notch depth, outer/inner half-widths
-    var animatableData: AnimatablePair<AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, CGFloat>>, AnimatablePair<CGFloat, CGFloat>> {
-        get { AnimatablePair(AnimatablePair(AnimatablePair(rect.origin.y, rect.size.height), AnimatablePair(bottomCornerRadius, notchDepth)), AnimatablePair(outerHalfWidth, innerHalfWidth)) }
+    // Animate Y, Height, bottom corner radius, both notches'
+    // depths and half-extents
+    var animatableData: AnimatablePair<AnimatablePair<AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, CGFloat>>, AnimatablePair<CGFloat, CGFloat>>, AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>>> {
+        get {
+            AnimatablePair(
+                AnimatablePair(AnimatablePair(AnimatablePair(rect.origin.y, rect.size.height), AnimatablePair(bottomCornerRadius, notchDepth)), AnimatablePair(outerHalfWidth, innerHalfWidth)),
+                AnimatablePair(leftNotchDepth, AnimatablePair(leftOuterHalfHeight, leftInnerHalfHeight))
+            )
+        }
         set {
-            rect.origin.y = newValue.first.first.first
-            rect.size.height = newValue.first.first.second
-            bottomCornerRadius = newValue.first.second.first
-            notchDepth = newValue.first.second.second
-            outerHalfWidth = newValue.second.first
-            innerHalfWidth = newValue.second.second
+            rect.origin.y = newValue.first.first.first.first
+            rect.size.height = newValue.first.first.first.second
+            bottomCornerRadius = newValue.first.first.second.first
+            notchDepth = newValue.first.first.second.second
+            outerHalfWidth = newValue.first.second.first
+            innerHalfWidth = newValue.first.second.second
+            leftNotchDepth = newValue.second.first
+            leftOuterHalfHeight = newValue.second.second.first
+            leftInnerHalfHeight = newValue.second.second.second
         }
     }
 
@@ -251,7 +263,10 @@ private struct InverseRoundedRectMask: View, Animatable {
                 notchDepth: notchDepth,
                 notchWidthFraction: notchWidthFraction,
                 outerHalfWidth: outerHalfWidth,
-                innerHalfWidth: innerHalfWidth
+                innerHalfWidth: innerHalfWidth,
+                leftNotchDepth: leftNotchDepth,
+                leftOuterHalfHeight: leftOuterHalfHeight,
+                leftInnerHalfHeight: leftInnerHalfHeight
             ).path(in: cutoutRect)
 
             Path { p in
@@ -325,10 +340,12 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // the viewfinder's control row; persists across launches.
     @AppStorage("settings.captureGrid") private var captureGrid: Int = 0
     // The grid option gauge (press-drag on the grid button,
-    // Jared 2026-12-19): while the drag runs, the gauge
-    // rides the viewfinder's bottom edge and the drag scrubs
-    // the selection. Transient - the selection itself lives
-    // in captureGrid above.
+    // Jared 2026-12-19): while the drag runs, the matte's
+    // left edge grows its notch at vertical centre - the
+    // zoom ruler's treatment, rotated - with the two style
+    // glyphs inside it, and the drag scrubs the selection
+    // vertically. Transient - the selection itself lives in
+    // captureGrid above.
     @State private var gridGaugeActive = false
     @State private var gridDragStart = 0
     @State private var gridSelectionFeedback = UISelectionFeedbackGenerator()
@@ -414,6 +431,11 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     @State private var isZoomSliderVisible: Bool = false
     @State private var isZoomNotchDepthExpanded: Bool = false
     @State private var isZoomNotchWidthExpanded: Bool = false
+    // The left-edge notch that seats the side controls'
+    // option gauge (the grid picker first): same two-phase
+    // grow as the zoom notch - depth, then width.
+    @State private var isGridNotchDepthExpanded: Bool = false
+    @State private var isGridNotchWidthExpanded: Bool = false
     @State private var zoomButtonCenterY: CGFloat = 0
     @State private var styleMenuProgress: CGFloat = 0
 
@@ -570,7 +592,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     }
 
     @ViewBuilder
-    private func viewFinderCutoutOverlay(width: CGFloat, height: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat, glassOuterCornerRadius: CGFloat, slideUpDistance: CGFloat, bottomCornerRadius: CGFloat, safeAreaTop: CGFloat = 0, notchDepth: CGFloat = 0, notchWidthFraction: CGFloat = 0.65, outerHalfWidth: CGFloat = 155, innerHalfWidth: CGFloat = 90) -> some View {
+    private func viewFinderCutoutOverlay(width: CGFloat, height: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat, glassOuterCornerRadius: CGFloat, slideUpDistance: CGFloat, bottomCornerRadius: CGFloat, safeAreaTop: CGFloat = 0, notchDepth: CGFloat = 0, notchWidthFraction: CGFloat = 0.65, outerHalfWidth: CGFloat = 155, innerHalfWidth: CGFloat = 90, leftNotchDepth: CGFloat = 0, leftOuterHalfHeight: CGFloat = 20, leftInnerHalfHeight: CGFloat = 5) -> some View {
         let shiftedCutoutY = viewFinderTop + safeAreaTop - styleMenuProgress * slideUpDistance
         let shiftedCutoutRect = CGRect(x: 0, y: shiftedCutoutY, width: width, height: viewFinderHeight)
 
@@ -588,7 +610,10 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 notchDepth: notchDepth,
                 notchWidthFraction: notchWidthFraction,
                 outerHalfWidth: outerHalfWidth,
-                innerHalfWidth: innerHalfWidth
+                innerHalfWidth: innerHalfWidth,
+                leftNotchDepth: leftNotchDepth,
+                leftOuterHalfHeight: leftOuterHalfHeight,
+                leftInnerHalfHeight: leftInnerHalfHeight
             )
         )
         .overlay {
@@ -602,6 +627,9 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 notchWidthFraction: notchWidthFraction,
                 outerHalfWidth: outerHalfWidth,
                 innerHalfWidth: innerHalfWidth,
+                leftNotchDepth: leftNotchDepth,
+                leftOuterHalfHeight: leftOuterHalfHeight,
+                leftInnerHalfHeight: leftInnerHalfHeight,
                 parameters: liquidMetalEdgeParams
             )
             .position(x: shiftedCutoutRect.midX, y: shiftedCutoutRect.midY)
@@ -614,6 +642,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         .animation(styleMenuAnimation, value: styleMenuProgress)
         .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isZoomNotchDepthExpanded)
         .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isZoomNotchWidthExpanded)
+        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isGridNotchDepthExpanded)
+        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isGridNotchWidthExpanded)
         .onChange(of: isZoomSliderExpanded) { _, expanded in
             if expanded {
                 isZoomSliderVisible = true
@@ -633,6 +663,24 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 // Delay removal so all animations complete
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
                     isZoomSliderVisible = false
+                }
+            }
+        }
+        .onChange(of: gridGaugeActive) { _, active in
+            if active {
+                // Open: depth first, width spreads slightly
+                // after - the zoom notch's choreography.
+                isGridNotchDepthExpanded = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                    isGridNotchWidthExpanded = true
+                }
+            } else {
+                // Close: depth, then width.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                    isGridNotchDepthExpanded = false
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+                    isGridNotchWidthExpanded = false
                 }
             }
         }
@@ -768,18 +816,19 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 // glyph (dimmed empty outline when off) and
                 // never takes the white on-state or the close
                 // badge. Tap cycles off -> rule of thirds ->
-                // golden ratio. Press and drag pops the
-                // option gauge up along the viewfinder's
-                // bottom edge (the zoom slider's seat) with
-                // the two style glyphs inside it; the thumb
-                // stays down and scrubs - about 64pt per
-                // step across off / thirds / golden - and the
-                // grid itself updates live; releasing closes
-                // the gauge with the selection standing.
-                // Gesture-driven rather than a Button: a
-                // Button's own press handling swallows
-                // long-press gestures entirely (on-device,
-                // 2026-12-19).
+                // golden ratio. Press and drag grows the
+                // option gauge's notch out of the
+                // viewfinder's left edge at vertical centre -
+                // the zoom ruler's frame treatment, rotated -
+                // with the two style glyphs inside it; the
+                // thumb stays down and scrubs vertically,
+                // about 64pt per step across off / thirds /
+                // golden (down = next style), the grid itself
+                // updating live; releasing closes the notch
+                // with the selection standing. Gesture-driven
+                // rather than a Button: a Button's own press
+                // handling swallows long-press gestures
+                // entirely (on-device, 2026-12-19).
                 GlassContainer(in: Circle(), level: .clear) {
                     CaptureGridGlyph(mode: captureGrid)
                         .foregroundStyle(.primary)
@@ -802,7 +851,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                                 gridDragStart = captureGrid
                                 gridSelectionFeedback.prepare()
                             }
-                            let position = CGFloat(gridDragStart) + value.translation.width / 64
+                            let position = CGFloat(gridDragStart) + value.translation.height / 64
                             let scrubbed = min(2, max(0, Int(position.rounded())))
                             if scrubbed != captureGrid {
                                 captureGrid = scrubbed
@@ -863,10 +912,32 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         .frame(width: width, height: viewFinderHeight, alignment: .leading)
         .frame(width: width, height: height, alignment: .top)
         .offset(y: viewFinderTop)
-        .opacity(camera.isRecordingVideo || isZoomSliderExpanded ? 0 : 1)
+        // The stack also fades while the grid gauge's notch
+        // is open (its glyphs take the buttons' place on the
+        // left edge) - opacity only there: the press-drag
+        // driving the gauge is in flight on the grid button,
+        // so its hit testing must stay live.
+        .opacity(camera.isRecordingVideo || isZoomSliderExpanded || gridGaugeActive ? 0 : 1)
         .allowsHitTesting(!camera.isRecordingVideo && !isZoomSliderExpanded)
         .animation(.easeInOut(duration: 0.2), value: isZoomSliderExpanded)
         .zIndex(7)
+    }
+
+    // One glyph inside the grid option gauge's notch: the
+    // style's own miniature, on a white disc when selected.
+    @ViewBuilder
+    private func gridGaugeGlyph(style: Int) -> some View {
+        ZStack {
+            if captureGrid == style {
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 40, height: 40)
+            }
+            CaptureGridGlyph(mode: style)
+                .foregroundStyle(captureGrid == style ? Color.black : Color.white.opacity(0.85))
+        }
+        .frame(width: 44, height: 44)
+        .animation(.spring(response: 0.25, dampingFraction: 0.8), value: captureGrid)
     }
 
     // The PRINT PREVIEW badge that used to pin to the
@@ -1256,7 +1327,10 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 notchDepth: isZoomNotchDepthExpanded ? 36 : 0,
                 notchWidthFraction: 0.80,
                 outerHalfWidth: isZoomNotchWidthExpanded ? 155 : 20,
-                innerHalfWidth: isZoomNotchWidthExpanded ? 90 : 5
+                innerHalfWidth: isZoomNotchWidthExpanded ? 90 : 5,
+                leftNotchDepth: isGridNotchDepthExpanded ? 56 : 0,
+                leftOuterHalfHeight: isGridNotchWidthExpanded ? 92 : 20,
+                leftInnerHalfHeight: isGridNotchWidthExpanded ? 64 : 5
             )
 
             viewFinderGuideOverlay(
@@ -1305,30 +1379,37 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     .zIndex(5)
             }
 
-            // The grid option gauge, in the zoom slider's
-            // seat while the grid button is press-dragged:
-            // the two style glyphs inside the shape, the
-            // selection's name above it. Display only - the
-            // button's drag (in the tool stack) drives it.
-            if gridGaugeActive && !isZoomSliderVisible {
-                OptionGauge(
-                    items: [
-                        OptionGaugeItem(label: "Rule of thirds") {
-                            CaptureGridGlyph(mode: 1)
-                        },
-                        OptionGaugeItem(label: "Golden ratio") {
-                            CaptureGridGlyph(mode: 2)
-                        }
-                    ],
-                    selection: captureGrid - 1,
-                    label: captureGrid == 1 ? "Rule of thirds"
-                        : captureGrid == 2 ? "Golden ratio"
-                        : "No grid"
-                )
-                .frame(width: width)
-                .position(x: width / 2, y: viewFinderTop + viewFinderHeight - 18)
-                .zIndex(5)
+            // The grid option gauge's contents, seated in
+            // the left-edge notch the matte grows while the
+            // grid button is press-dragged (the notch itself
+            // is drawn by viewFinderCutoutOverlay): the two
+            // style glyphs stacked at the viewfinder's
+            // vertical centre, the selected one on a white
+            // disc, and the selection's name just right of
+            // the notch, the way the zoom label rides its
+            // ruler. Display only - the button's drag drives
+            // the selection.
+            if gridGaugeActive {
+                VStack(spacing: 8) {
+                    gridGaugeGlyph(style: 1)
+                    gridGaugeGlyph(style: 2)
+                }
+                .position(x: 28, y: viewFinderTop + viewFinderHeight / 2)
+                .zIndex(6)
                 .allowsHitTesting(false)
+                .transition(.opacity)
+
+                Text(captureGrid == 1 ? "Rule of thirds"
+                     : captureGrid == 2 ? "Golden ratio"
+                     : "No grid")
+                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.45), radius: 3, x: 0, y: 1)
+                    .frame(width: 180, alignment: .leading)
+                    .position(x: 68 + 90, y: viewFinderTop + viewFinderHeight / 2)
+                    .zIndex(6)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
             }
 
             previewControlsOverlay(

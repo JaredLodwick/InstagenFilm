@@ -9,6 +9,9 @@ struct LiquidMetalRectStroke: View {
     var notchWidthFraction: CGFloat = 0.65
     var outerHalfWidth: CGFloat = 155
     var innerHalfWidth: CGFloat = 90
+    var leftNotchDepth: CGFloat = 0
+    var leftOuterHalfHeight: CGFloat = 20
+    var leftInnerHalfHeight: CGFloat = 5
     let parameters: EffectParameters
     var disableGyro: Bool = false
     @State private var start = Date()
@@ -49,7 +52,10 @@ struct LiquidMetalRectStroke: View {
                     notchDepth: notchDepth,
                     notchWidthFraction: notchWidthFraction,
                     outerHalfWidth: outerHalfWidth,
-                    innerHalfWidth: innerHalfWidth
+                    innerHalfWidth: innerHalfWidth,
+                    leftNotchDepth: leftNotchDepth,
+                    leftOuterHalfHeight: leftOuterHalfHeight,
+                    leftInnerHalfHeight: leftInnerHalfHeight
                 )
                 .strokeBorder(bevelGradient, lineWidth: bevelWidth)
                 .frame(width: width, height: height)
@@ -61,7 +67,10 @@ struct LiquidMetalRectStroke: View {
                     notchDepth: max(0, notchDepth - bevelWidth),
                     notchWidthFraction: notchWidthFraction,
                     outerHalfWidth: outerHalfWidth,
-                    innerHalfWidth: innerHalfWidth
+                    innerHalfWidth: innerHalfWidth,
+                    leftNotchDepth: max(0, leftNotchDepth - bevelWidth),
+                    leftOuterHalfHeight: leftOuterHalfHeight,
+                    leftInnerHalfHeight: leftInnerHalfHeight
                 )
                 .strokeBorder(.white, lineWidth: parameters.strokeWidth)
                 .frame(width: innerWidth, height: innerHeight)
