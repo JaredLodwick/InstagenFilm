@@ -224,6 +224,19 @@ struct FilmShotViewer: View {
     /// out; a double tap is a zoom and never touches it
     /// (Jared, 2026-12-19).
     @State private var chromeHidden = false
+    /// The selected page is showing its record: the
+    /// header fades out for it, the same fade as the
+    /// tap-to-hide chrome (Jared, 2026-12-20 - in the
+    /// details the photo is a header itself and the
+    /// viewer's chrome floating over it is noise).
+    @State private var selectedPageInDetails = false
+    /// The selected page's live backdrop drag factor,
+    /// reported as it drags (see FilmShotPage's
+    /// backdropOpacity): the shell's own backdrop fades
+    /// with the same number, so the whole black behind
+    /// the pager thins at one rate and the gallery shows
+    /// through the pull-down.
+    @State private var pageDragFade: Double = 1
 
     init(shotIDs: [UUID], initialShotID: UUID,
          hasHero: Bool, heroFlying: Bool, heroProgress: CGFloat,
@@ -330,8 +343,9 @@ struct FilmShotViewer: View {
         // full strength over the gallery's own header
         // while the two cross (Jared, 2026-12-20: layering
         // oddities in the close animation).
-        .opacity((chromeHidden ? 0 : 1) * (heroFlying ? Double(heroProgress) : 1))
-        .allowsHitTesting(!chromeHidden)
+        .opacity(((chromeHidden || selectedPageInDetails) ? 0 : 1)
+                 * (heroFlying ? Double(heroProgress) : 1))
+        .allowsHitTesting(!chromeHidden && !selectedPageInDetails)
         // The overlay's anchor frame already starts at the
         // safe area's top, so without this the inset above
         // was counted twice and the header sat a full
@@ -364,6 +378,16 @@ struct FilmShotViewer: View {
                             withAnimation(.easeInOut(duration: 0.25)) {
                                 chromeHidden.toggle()
                             }
+                        },
+                        onModeChange: { isDetails in
+                            if id == selectedID {
+                                selectedPageInDetails = isDetails
+                            }
+                        },
+                        onDragFadeChange: { fade in
+                            if id == selectedID {
+                                pageDragFade = fade
+                            }
                         }
                     )
                     .tag(id)
@@ -376,7 +400,8 @@ struct FilmShotViewer: View {
             // bars above and below the stage actually lived
             // (round 7). The toolbar floats over the image.
             .ignoresSafeArea()
-            .background(Color.black.opacity(heroFlying ? Double(heroProgress) : 1))
+            .background(Color.black.opacity(
+                (heroFlying ? Double(heroProgress) : 1) * pageDragFade))
             .overlay(alignment: .top) { viewerHeader }
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -469,6 +494,13 @@ private struct FilmShotPage: View {
     /// chrome. (Double tap is the stage's zoom and never
     /// reaches this.)
     let onToggleChrome: () -> Void
+    /// Mode changes, reported to the shell: it fades the
+    /// header out while the record is up.
+    let onModeChange: (Bool) -> Void
+    /// The live backdrop drag factor, reported to the
+    /// shell so the backdrop behind the pager fades at
+    /// the same rate as this page's own.
+    let onDragFadeChange: (Double) -> Void
 
     @EnvironmentObject private var store: FilmRollStore
     @EnvironmentObject private var lab: DevelopmentQueue
@@ -484,6 +516,35 @@ private struct FilmShotPage: View {
     /// pan recognizer exactly as the original's
     /// VerticalDragObserver drove its page.
     @State private var dragTranslation: CGSize = .zero
+    /// The drag factor frozen at the release that started
+    /// the exit flight, so the flight's backdrop starts
+    /// where the finger left it instead of snapping back
+    /// to full black for its first frames.
+    @State private var frozenDragFade: Double = 1
+
+    /// The backdrop's drag factor (Jared, 2026-12-20):
+    /// pulling DOWN - the close direction - fades the
+    /// black at a unified rate with the drag, gone at
+    /// 300pt of pull, so the gallery shows through as the
+    /// print is pulled away. Up, toward the record, never
+    /// fades it. Released short of the threshold, the drag
+    /// springs back and the factor returns with it.
+    private func dragFade(forHeight height: CGFloat) -> Double {
+        1 - min(max(0, height) / 300, 1)
+    }
+
+    private var liveDragFade: Double {
+        dragFade(forHeight: dragTranslation.height)
+    }
+
+    /// This page's backdrop opacity: the flight fade when
+    /// the hero is in the air, the drag fade under the
+    /// finger, the two multiplied so a dragged release
+    /// hands its fade to the flight without a snap.
+    private var backdropOpacity: Double {
+        (heroFlying ? Double(heroProgress) : 1)
+            * (heroFlying ? frozenDragFade : liveDragFade)
+    }
 
     /// Bumped on every entry into DETAILS so the scroll view
     /// is reborn at the top.
@@ -550,7 +611,17 @@ private struct FilmShotPage: View {
                 ContentUnavailableView("Shot removed", systemImage: "film.slash")
             }
         }
-        .background(Color.black.opacity(heroFlying ? Double(heroProgress) : 1))
+        .background(Color.black.opacity(backdropOpacity))
+        .onChange(of: dragTranslation) { _, newValue in
+            // The shell's backdrop fades with this page's
+            // drag - but not once the hero is flying: by
+            // then the frozen release value is the truth,
+            // and the drag state's reset must not report
+            // the fade back to full.
+            if isSelected && !heroFlying {
+                onDragFadeChange(dragFade(forHeight: newValue.height))
+            }
+        }
         .task(id: shotID) {
             // The share zip is page-level work, but it must
             // never sit on the open. It used to build right
@@ -659,6 +730,9 @@ private struct FilmShotPage: View {
             mode = newMode
             modeProgress = newMode == .details ? 1 : 0
             dragTranslation = .zero
+            // Inside the same animation, so the shell's
+            // header fades on this spring, not on its own.
+            onModeChange(newMode == .details)
         }
     }
 
@@ -672,7 +746,7 @@ private struct FilmShotPage: View {
                     magnificationPill
                 }
             }
-            .background(Color.black.opacity(heroFlying ? Double(heroProgress) : 1))
+            .background(Color.black.opacity(backdropOpacity))
         }
     }
 
@@ -872,6 +946,12 @@ private struct FilmShotPage: View {
             generator.prepare()
             generator.impactOccurred()
             if hasHero {
+                // Freeze the drag's backdrop fade at the
+                // release value and hand it to the shell
+                // before the handoff: the flight's backdrop
+                // starts there, not at full black.
+                frozenDragFade = dragFade(forHeight: translation.height)
+                if isSelected { onDragFadeChange(frozenDragFade) }
                 // Hand the release height to the roll: its
                 // flight home starts where the print was let
                 // go. The stage hides as the flight begins.

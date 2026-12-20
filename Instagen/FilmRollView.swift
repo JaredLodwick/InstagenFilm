@@ -118,7 +118,9 @@ struct FilmRollView: View {
                     ScrollView(showsIndicators: false) {
                         LazyVGrid(columns: columns, spacing: 2) {
                             ForEach(filteredShots) { shot in
-                                FilmShotCell(shot: shot)
+                                FilmShotCell(shot: shot,
+                                             heroHidden: selectedShotID != nil
+                                                 && viewerShotID == shot.id)
                                     .onTapGesture {
                                         openShot(shot)
                                     }
@@ -396,6 +398,10 @@ private struct CellFramePreferenceKey: PreferenceKey {
 
 private struct FilmShotCell: View {
     let shot: FilmShot
+    /// The viewer is open on this shot: the cell is the
+    /// photo's home, not a second copy of it (see the
+    /// opacity below).
+    let heroHidden: Bool
     @EnvironmentObject private var store: FilmRollStore
 
     var body: some View {
@@ -466,6 +472,18 @@ private struct FilmShotCell: View {
             }
         }
         .background(Color.white.opacity(0.05))
+        // The same-object rule (Jared, 2026-12-20): while
+        // the viewer is open on this shot, its cell fades
+        // to black as the hero lifts off and stays hidden
+        // until the close flight has landed and the viewer
+        // is removed - the removal runs with animations
+        // disabled, so the cell's return is a clean swap
+        // with the hero's last frame, never two copies of
+        // the photo overlapping. The frame preference below
+        // stays live throughout: the flight home needs the
+        // cell's frame while it is hidden.
+        .opacity(heroHidden ? 0 : 1)
+        .animation(.easeOut(duration: 0.18), value: heroHidden)
         // The tap shape is the cell's own rectangle, full
         // stop - never the union of whatever is inside.
         .contentShape(Rectangle())
