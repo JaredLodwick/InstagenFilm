@@ -32,17 +32,15 @@ import UIKit
 /// that place a print: the hero's landing frame (below)
 /// and the stage's centre shift (FilmShotViewer).
 enum ViewerZone {
-    /// The zone's vertical centre, in screen coordinates.
+    /// The zone's vertical centre, in screen coordinates:
+    /// the centre of the whole screen. The header is an
+    /// overlay floating above the viewer - it does not take
+    /// a band out of the screen, so it does not move the
+    /// centre (Jared, 2026-12-20: prints were centring in
+    /// the screen minus the header height). The stage and
+    /// the hero flight both read this, so they stay locked.
     static var centerY: CGFloat {
-        let screenH = UIScreen.main.bounds.height
-        let scene = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }.first
-        let insets = scene?.windows.first { $0.isKeyWindow }?.safeAreaInsets
-        // Header: the status inset plus the 44 pt toolbar
-        // row that carries Close, the date pill and More.
-        let headerBottom = (insets?.top ?? 59) + 44
-        let zoneBottom = screenH - (insets?.bottom ?? 34)
-        return (headerBottom + zoneBottom) / 2
+        UIScreen.main.bounds.height / 2
     }
 }
 

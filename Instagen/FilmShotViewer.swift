@@ -282,6 +282,7 @@ struct FilmShotViewer: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbarVisibility(chromeHidden ? .hidden : .visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Close", systemImage: "xmark") {
@@ -289,8 +290,6 @@ struct FilmShotViewer: View {
                     }
                     .labelStyle(.iconOnly)
                     .foregroundStyle(.white)
-                    .opacity(chromeHidden ? 0 : 1)
-                    .allowsHitTesting(!chromeHidden)
                 }
                 ToolbarItem(placement: .principal) {
                     if let shot = selectedShot {
@@ -298,8 +297,6 @@ struct FilmShotViewer: View {
                             title: shot.capturedAt.formatted(date: .abbreviated,
                                                              time: .shortened),
                             style: .small)
-                            .opacity(chromeHidden ? 0 : 1)
-                            .allowsHitTesting(!chromeHidden)
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -336,8 +333,6 @@ struct FilmShotViewer: View {
                     }
                     .buttonStyle(GlassCircleButtonStyle())
                     .foregroundStyle(.white)
-                    .opacity(chromeHidden ? 0 : 1)
-                    .allowsHitTesting(!chromeHidden)
                 }
             }
             .alert("Delete this shot?", isPresented: $showDeleteConfirm) {
@@ -684,13 +679,12 @@ private struct FilmShotPage: View {
         // header and there is no strip to cover.
         let cloudBleed = max(0, UIScreen.main.bounds.height - size.height)
             * (1 - modeProgress)
-        // Centre the print in the photo zone - the band
-        // between the header's bottom and the bottom safe
-        // area - not in the page, whose top sits at the
-        // screen's top while its height runs short, which
-        // left every print riding high (Jared, 2026-12-19:
-        // a landscape print's centre measured ~8% of the
-        // screen above where it belongs). The whole stage
+        // Centre the print in the photo zone - since
+        // 2026-12-20 the zone is the whole screen (see
+        // ViewerZone): the header overlays the viewer and
+        // takes no band out of it. (Before, the zone was
+        // the band below the header, which left every print
+        // riding high.) The whole stage
         // box (stage, cloud, state capsule) shifts together;
         // the shift fades out across the details morph,
         // where the print is a header and belongs at the top.
@@ -902,7 +896,6 @@ private struct FilmShotPage: View {
 
             stagesSection(for: shot)
 
-            diagnosticsSection(for: shot)
 
             if case .developed = shot.state, showLabControls {
                 // Closed by default; the Re-develop button in the
@@ -1101,37 +1094,100 @@ private struct FilmShotPage: View {
         }
     }
 
-    /// Camera data: whatever the shot's own files know about
-    /// the capture, listed as label/value rows. The negative
-    /// (the ProRAW DNG) carries the full EXIF record - camera,
-    /// lens, the exposure trio, focal length, white balance,
-    /// metering, flash - so the section reads it from there,
-    /// falling back to Apple's rendering, then the companion.
-    /// Print facts (dimensions, HDR, file sizes) come from
-    /// the developed files themselves. Rows whose data is
-    /// absent are simply left out.
+    /// Capture info as a presentation table, modelled on
+    /// the Photos info panel (Jared, 2026-12-20, with his
+    /// screenshot of it): the camera and format up top, the
+    /// lens line, the print's size line, then the exposure
+    /// strip - ISO, focal length, exposure bias, aperture,
+    /// shutter - with the remaining capture facts as rows
+    /// beneath. Everything reads from the shot's own files:
+    /// the negative (the ProRAW DNG) carries the full EXIF
+    /// record, the print file its dimensions and size. Rows
+    /// whose data is absent are simply left out.
     private struct CaptureInfo {
-        var rows: [(label: String, value: String)]
+        var cameraModel: String? = nil
+        var formatBadge: String? = nil
+        var lensLine: String? = nil
+        var sizeLine: String? = nil
+        var hasHDR = false
+        var strip: [String] = []
+        var rows: [(label: String, value: String)] = []
     }
 
     private func cameraDataSection(for shot: FilmShot) -> some View {
         Group {
-            if let captureInfo, !captureInfo.rows.isEmpty {
+            if let captureInfo,
+               captureInfo.cameraModel != nil || !captureInfo.strip.isEmpty || !captureInfo.rows.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Camera data")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                    VStack(spacing: 5) {
-                        ForEach(Array(captureInfo.rows.enumerated()), id: \.offset) { _, row in
-                            HStack(alignment: .firstTextBaseline) {
-                                Text(row.label)
-                                    .foregroundStyle(.white.opacity(0.55))
-                                Spacer(minLength: 12)
-                                Text(row.value)
-                                    .foregroundStyle(.white.opacity(0.9))
-                                    .multilineTextAlignment(.trailing)
+                    if let model = captureInfo.cameraModel {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(model)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                            Spacer(minLength: 12)
+                            if let badge = captureInfo.formatBadge {
+                                Text(badge)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.white.opacity(0.75))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.white.opacity(0.12))
+                                    .clipShape(RoundedRectangle(cornerRadius: 4))
                             }
+                        }
+                    }
+                    if let lensLine = captureInfo.lensLine {
+                        Text(lensLine)
                             .font(.caption)
+                            .foregroundStyle(.white.opacity(0.6))
+                    }
+                    if let sizeLine = captureInfo.sizeLine {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(sizeLine)
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.6))
+                            Spacer(minLength: 12)
+                            if captureInfo.hasHDR {
+                                Text("HDR")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.white.opacity(0.75))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .overlay(RoundedRectangle(cornerRadius: 8)
+                                        .stroke(Color.white.opacity(0.35), lineWidth: 1))
+                            }
+                        }
+                    }
+                    if !captureInfo.strip.isEmpty {
+                        Divider().overlay(Color.white.opacity(0.12))
+                        HStack(spacing: 0) {
+                            ForEach(Array(captureInfo.strip.enumerated()), id: \.offset) { index, item in
+                                if index > 0 {
+                                    Divider()
+                                        .overlay(Color.white.opacity(0.12))
+                                        .frame(height: 14)
+                                }
+                                Text(item)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.white.opacity(0.9))
+                                    .frame(maxWidth: .infinity)
+                            }
+                        }
+                    }
+                    if !captureInfo.rows.isEmpty {
+                        Divider().overlay(Color.white.opacity(0.12))
+                        VStack(spacing: 5) {
+                            ForEach(Array(captureInfo.rows.enumerated()), id: \.offset) { _, row in
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text(row.label)
+                                        .foregroundStyle(.white.opacity(0.55))
+                                    Spacer(minLength: 12)
+                                    Text(row.value)
+                                        .foregroundStyle(.white.opacity(0.9))
+                                        .multilineTextAlignment(.trailing)
+                                }
+                                .font(.caption)
+                            }
                         }
                     }
                 }
@@ -1160,7 +1216,13 @@ private struct FilmShotPage: View {
     private static func readCaptureInfo(negativeURL: URL?, printURL: URL?,
                                         dngURL: URL?, negativeIsRAW: Bool,
                                         hasHDR: Bool) -> CaptureInfo {
-        var rows: [(label: String, value: String)] = []
+        var info = CaptureInfo()
+        info.hasHDR = hasHDR
+        if negativeIsRAW {
+            info.formatBadge = "DNG"
+        } else if let ext = printURL?.pathExtension, !ext.isEmpty {
+            info.formatBadge = ext.uppercased()
+        }
 
         func properties(of url: URL?) -> [String: Any]? {
             guard let url,
@@ -1168,103 +1230,108 @@ private struct FilmShotPage: View {
             return CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
         }
 
+        func fileSize(_ url: URL?) -> Int? {
+            guard let url,
+                  let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  let size = attrs[.size] as? Int else { return nil }
+            return size
+        }
+
         if let props = properties(of: negativeURL) {
             let tiff = props[kCGImagePropertyTIFFDictionary as String] as? [String: Any]
             let exif = props[kCGImagePropertyExifDictionary as String] as? [String: Any]
-            if let model = tiff?[kCGImagePropertyTIFFModel as String] as? String {
-                rows.append(("Camera", model))
+            info.cameraModel = tiff?[kCGImagePropertyTIFFModel as String] as? String
+            let fNumber = exif?[kCGImagePropertyExifFNumber as String] as? Double
+            let focal = exif?[kCGImagePropertyExifFocalLength as String] as? Double
+            let equiv = exif?[kCGImagePropertyExifFocalLenIn35mmFilm as String] as? Int
+
+            // The lens line, Photos-style: a plain lens name
+            // from the 35mm-equivalent focal length, the
+            // equivalent itself, and the aperture.
+            if let equiv {
+                let name = equiv < 18 ? "Ultra Wide Camera"
+                    : equiv <= 40 ? "Wide Camera"
+                    : equiv > 70 ? "Telephoto Camera" : "Camera"
+                var line = "\(name) - \(equiv) mm"
+                if let fNumber { line += String(format: " f/%.1f", fNumber) }
+                info.lensLine = line
+            } else if let focal {
+                var line = String(format: "%.1f mm", focal)
+                if let fNumber { line += String(format: " f/%.1f", fNumber) }
+                info.lensLine = line
             }
-            if let lens = exif?[kCGImagePropertyExifLensModel as String] as? String {
-                rows.append(("Lens", lens))
+
+            // The exposure strip, in the Photos order.
+            if let iso = (exif?[kCGImagePropertyExifISOSpeedRatings as String] as? [Int])?.first {
+                info.strip.append("ISO \(iso)")
+            }
+            if let equiv {
+                info.strip.append("\(equiv)mm")
+            } else if let focal {
+                info.strip.append(String(format: "%.0fmm", focal))
+            }
+            if let bias = exif?[kCGImagePropertyExifExposureBiasValue as String] as? Double {
+                info.strip.append(String(format: "%+.1fev", bias))
+            }
+            if let fNumber {
+                info.strip.append(String(format: "f/%.1f", fNumber))
             }
             if let seconds = exif?[kCGImagePropertyExifExposureTime as String] as? Double {
-                rows.append(("Shutter", exifShutterText(seconds)))
+                info.strip.append(stripShutterText(seconds))
             }
-            if let fNumber = exif?[kCGImagePropertyExifFNumber as String] as? Double {
-                rows.append(("Aperture", String(format: "f/%.1f", fNumber)))
-            }
-            if let iso = (exif?[kCGImagePropertyExifISOSpeedRatings as String] as? [Int])?.first {
-                rows.append(("ISO", "\(iso)"))
-            }
-            if let bias = exif?[kCGImagePropertyExifExposureBiasValue as String] as? Double,
-               abs(bias) > 0.001 {
-                rows.append(("Exposure bias", String(format: "%+.1f EV", bias)))
-            }
-            if let focal = exif?[kCGImagePropertyExifFocalLength as String] as? Double {
-                var text = String(format: "%.1f mm", focal)
-                if let equiv = exif?[kCGImagePropertyExifFocalLenIn35mmFilm as String] as? Int {
-                    text += " (\(equiv) mm equiv.)"
-                }
-                rows.append(("Focal length", text))
+
+            // The remaining capture facts as rows.
+            if let lens = exif?[kCGImagePropertyExifLensModel as String] as? String {
+                info.rows.append(("Lens", lens))
             }
             if let wb = exif?[kCGImagePropertyExifWhiteBalance as String] as? Int {
-                rows.append(("White balance", wb == 1 ? "Manual" : "Auto"))
+                info.rows.append(("White balance", wb == 1 ? "Manual" : "Auto"))
             }
             if let metering = exif?[kCGImagePropertyExifMeteringMode as String] as? Int {
                 let names = [1: "Average", 2: "Center-weighted", 3: "Spot",
                              4: "Multi-spot", 5: "Pattern", 6: "Partial"]
                 if let name = names[metering] {
-                    rows.append(("Metering", name))
+                    info.rows.append(("Metering", name))
                 }
             }
             if let flash = exif?[kCGImagePropertyExifFlash as String] as? Int {
-                rows.append(("Flash", (flash & 1) == 1 ? "Fired" : "Off"))
+                info.rows.append(("Flash", (flash & 1) == 1 ? "Fired" : "Off"))
             }
             if let w = props[kCGImagePropertyPixelWidth as String] as? Int,
                let h = props[kCGImagePropertyPixelHeight as String] as? Int {
-                rows.append(("Negative", "\(w) × \(h)" + (negativeIsRAW ? " · DNG" : "")))
+                info.rows.append(("Negative", "\(w) × \(h)" + (negativeIsRAW ? " · DNG" : "")))
             }
         }
 
         if let printProps = properties(of: printURL),
            let w = printProps[kCGImagePropertyPixelWidth as String] as? Int,
            let h = printProps[kCGImagePropertyPixelHeight as String] as? Int {
-            rows.append(("Print", "\(w) × \(h)" + (hasHDR ? " · HDR master kept" : "")))
-        }
-
-        func sizeRow(_ label: String, _ url: URL?) {
-            guard let url,
-                  let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-                  let size = attrs[.size] as? Int else { return }
-            rows.append((label, ByteCountFormatter.string(fromByteCount: Int64(size),
-                                                          countStyle: .file)))
-        }
-        sizeRow("Negative file", dngURL)
-        sizeRow("Print file", printURL)
-
-        return CaptureInfo(rows: rows)
-    }
-
-    private static func exifShutterText(_ seconds: Double) -> String {
-        if seconds >= 1 { return String(format: "%.1f s", seconds) }
-        if seconds <= 0 { return "-" }
-        return "1/\(Int((1.0 / seconds).rounded()))"
-    }
-
-    /// Pipeline diagnostics: the per-stage record the lab wrote during
-    /// development. This is how pipeline bugs get localized - see
-    /// docs/film-pipeline.md. (The stage thumbnails that used to sit
-    /// here moved to the Stages card, which shows all four stages in
-    /// the same thumbnail style - no image appears twice.)
-    @ViewBuilder
-    private func diagnosticsSection(for shot: FilmShot) -> some View {
-        if let diagnostics = shot.diagnostics {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Diagnostics")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                Text(diagnostics)
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.75))
-                    .textSelection(.enabled)
+            var line = String(format: "%.0f MP - %d × %d", Double(w * h) / 1_000_000, w, h)
+            if let size = fileSize(printURL) {
+                line += " - " + ByteCountFormatter.string(fromByteCount: Int64(size),
+                                                           countStyle: .file)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background(Color.white.opacity(0.05))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
+            info.sizeLine = line
+            info.rows.append(("Print", "\(w) × \(h)" + (hasHDR ? " · HDR master kept" : "")))
         }
+
+        if let size = fileSize(dngURL) {
+            info.rows.append(("Negative file", ByteCountFormatter.string(fromByteCount: Int64(size),
+                                                                         countStyle: .file)))
+        }
+        if let size = fileSize(printURL) {
+            info.rows.append(("Print file", ByteCountFormatter.string(fromByteCount: Int64(size),
+                                                                      countStyle: .file)))
+        }
+
+        return info
     }
 
+    private static func stripShutterText(_ seconds: Double) -> String {
+        if seconds >= 1 { return String(format: "%.1fs", seconds) }
+        if seconds <= 0 { return "-" }
+        return "1/\(Int((1.0 / seconds).rounded()))s"
+    }
     /// The Share button sends the shot's debug bundle as a single ZIP
     /// (ShareLink carries one item) so a shot can be handed straight
     /// from the phone to a debugging session (Jared's workflow
