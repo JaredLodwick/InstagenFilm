@@ -981,10 +981,12 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         let range = gaugeRange(kind)
         let scale = (range.upperBound - range.lowerBound) / 160
         if gaugeDragStartAuto {
-            if dy > 24 {
-                // Crossed up into the manual slider: switch
-                // to manual and set the value from here.
-                let value = min(range.upperBound, max(range.lowerBound, gaugeDragStartValue + (dy - 24) * scale))
+            if dy > 12 {
+                // Snapped up out of the A into the manual
+                // slider: switch to manual and set the
+                // value, rising from the slider's bottom
+                // detent (where the ruler rests in Auto).
+                let value = min(range.upperBound, max(range.lowerBound, range.lowerBound + (dy - 12) * scale))
                 gaugeSetAuto(kind, false)
                 gaugeApply(kind, value)
                 gaugeScrubValue = value
@@ -996,7 +998,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             }
         } else {
             let raw = gaugeDragStartValue + dy * scale
-            if raw < range.lowerBound - 24 * scale {
+            if raw < range.lowerBound - 12 * scale {
                 // Scrubbed down past the minimum into the
                 // Auto step.
                 if !gaugeIsAuto(kind) {
@@ -1172,8 +1174,9 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // notch (the notch itself is drawn by
     // viewFinderCutoutOverlay): for the grid, the two style
     // glyphs; for a manual control, the ruler with the Auto
-    // step (an A) below it. The selection's name, or the
-    // control's live value, rides just right of the notch.
+    // step (an A) over its bottom end. The selection's
+    // name, or the control's live value, rides just right
+    // of the notch at the ruler's centre height.
     @ViewBuilder
     private func gaugeContents(kind: GaugeKind, viewFinderTop: CGFloat, viewFinderHeight: CGFloat) -> some View {
         let centerY = viewFinderTop + viewFinderHeight / 2
@@ -1187,22 +1190,30 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             .allowsHitTesting(gaugePinned)
             .transition(.opacity)
         } else {
-            VStack(spacing: 8) {
+            // The ruler runs the column's full height and
+            // the Auto step - an A on an opaque disc - sits
+            // over its bottom end, a fixed distance below
+            // the ruler's centre marker: the detents scroll
+            // underneath both. In Auto the ruler rests at
+            // its bottom detent, one step above the A, so
+            // sliding down off the end snaps into Auto and
+            // sliding back up snaps onto the slider.
+            ZStack(alignment: .bottom) {
                 GaugeRuler(
-                    value: gaugeScrubValue ?? gaugeValue(kind),
+                    value: gaugeIsAuto(kind) ? gaugeRange(kind).lowerBound
+                        : (gaugeScrubValue ?? gaugeValue(kind)),
                     range: gaugeRange(kind),
                     perNotch: gaugePerNotch(kind),
                     majorEvery: gaugeMajorEvery(kind),
                     dimmed: gaugeIsAuto(kind)
                 )
-                .frame(width: 48, height: 168)
-                // The Auto step: an A below the ruler, in
-                // the picker's amber while auto is the
-                // control's mode.
+                .frame(width: 48, height: 212)
                 Text("A")
                     .font(.system(size: 17, weight: .bold, design: .rounded))
                     .foregroundStyle(gaugeIsAuto(kind) ? Color.orange : Color.white.opacity(0.85))
                     .frame(width: 44, height: 44)
+                    .background(Color(white: 0.05), in: Circle())
+                    .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 0.6))
                     .contentShape(Circle())
                     .onTapGesture {
                         if gaugePinned {
@@ -1211,6 +1222,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                         }
                     }
             }
+            .frame(width: 48, height: 212)
             .position(x: 24, y: centerY)
             .zIndex(6)
             .allowsHitTesting(gaugePinned)
@@ -1237,7 +1249,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             .foregroundStyle(.white)
             .shadow(color: .black.opacity(0.45), radius: 3, x: 0, y: 1)
             .frame(width: 180, alignment: .leading)
-            .position(x: 60 + 90, y: kind == .grid ? centerY : centerY - 26)
+            .position(x: 60 + 90, y: centerY)
             .zIndex(6)
             .allowsHitTesting(false)
             .transition(.opacity)
