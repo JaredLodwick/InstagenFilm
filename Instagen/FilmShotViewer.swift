@@ -632,6 +632,33 @@ private struct FilmShotPage: View {
             // waits for the open to settle, builds at utility
             // priority off the main actor, and reuses the zip
             // already on disk when the print has not changed.
+            // The capture-data read rides this task rather
+            // than one of its own on the details section:
+            // the section's task never landed on device -
+            // through three builds the table AND its empty
+            // placeholder both stayed missing - while this
+            // task demonstrably runs (it builds the share
+            // zip). The read is header-only and fills the
+            // state the record's camera section renders.
+            if let shot {
+                let negativeURLs = [shot.dngFilename, shot.normalPhotoFilename,
+                                    shot.companionFilename]
+                    .compactMap { $0 }
+                    .map { store.url(for: $0) }
+                let printURL = shot.developedFilename.flatMap { store.url(for: $0) }
+                let dngURL = shot.dngFilename.flatMap { store.url(for: $0) }
+                let captureRecord = shot.captureInfo
+                captureInfo = await Task.detached(priority: .utility) {
+                    Self.readCaptureInfo(negativeURLs: negativeURLs,
+                                         printURL: printURL,
+                                         dngURL: dngURL,
+                                         negativeIsRAW: shot.negativeIsRAW,
+                                         hasHDR: shot.developedHDRFilename != nil,
+                                         captureRecord: captureRecord)
+                }.value
+                AppLogger.shared.log(.info, "Viewer",
+                    "captureInfo: \(captureInfo?.debugSummary ?? "nil")")
+            }
             shareZipURL = nil
             onShareReady(nil)
             guard let shot, case .developed = shot.state else { return }
@@ -1360,32 +1387,24 @@ private struct FilmShotPage: View {
                     .background(Color.white.opacity(0.05))
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
-            }
-        }
-        .task(id: shot.id) {
-            // URLs resolve here (store access); the reads
-            // themselves are header-only and run detached.
-            let negativeURLs = [shot.dngFilename, shot.normalPhotoFilename, shot.companionFilename]
-                .compactMap { $0 }
-                .map { store.url(for: $0) }
-            let printURL = shot.developedFilename.flatMap { store.url(for: $0) }
-            let dngURL = shot.dngFilename.flatMap { store.url(for: $0) }
-            let isRAW = shot.negativeIsRAW
-            let hasHDR = shot.developedHDRFilename != nil
-            // The capture record (device, ISO, shutter as
-            // the camera reported them) lives in its own
-            // field, captureInfo - NOT in diagnostics, which
-            // holds the development log. The first version
-            // of this read parsed the wrong field, which is
-            // why the fallback never produced anything.
-            let captureRecord = shot.captureInfo
-            captureInfo = await Task.detached(priority: .utility) {
-                Self.readCaptureInfo(negativeURLs: negativeURLs, printURL: printURL,
-                                     dngURL: dngURL, negativeIsRAW: isRAW, hasHDR: hasHDR,
-                                     captureRecord: captureRecord)
-            }.value
-            if let captureInfo {
-                AppLogger.shared.log(.info, "Viewer", "captureInfo: \(captureInfo.debugSummary)")
+            } else {
+                // The read has not landed yet. Shown rather
+                // than nothing: through three builds the
+                // pending state rendered as an absence, so
+                // "the table never appears" hid whether the
+                // read was slow, stuck or never started. A
+                // stuck read now says so on its face.
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .tint(.white)
+                    Text("Reading capture data...")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.55))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(Color.white.opacity(0.05))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
             }
         }
     }

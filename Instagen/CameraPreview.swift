@@ -566,7 +566,10 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             // so the point the coordinator reports lands
             // exactly under the user's finger.
             if let reticlePoint {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                // A circle, not the rounded square (Jared,
+                // 2026-12-20 - the circle is how it should
+                // read, and how he remembers it).
+                Circle()
                     .stroke(reticleLocked ? Color.yellow : Color.white, lineWidth: 1.5)
                     .frame(width: 64, height: 64)
                     .position(reticlePoint)
@@ -740,7 +743,9 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         reticlePoint = point
         reticleLocked = locked
         if !locked {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+            // One second, then it is gone (Jared,
+            // 2026-12-20; it lingered 1.6s before).
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                 if reticleToken == token, !reticleLocked {
                     reticlePoint = nil
                 }
