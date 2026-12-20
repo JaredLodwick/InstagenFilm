@@ -316,6 +316,12 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     @State private var reticlePoint: CGPoint?
     @State private var reticleLocked = false
     @State private var reticleToken = 0
+    /// The reticle's entrance and blink, driven from
+    /// showReticle: it fades in while shrinking from
+    /// 1.4x to rest, blinks once to 25%, returns to full,
+    /// then fades out (Jared, 2026-12-20).
+    @State private var reticleScale: CGFloat = 1.0
+    @State private var reticleOpacity: Double = 0
 
     // The viewfinder Lab Controls were retired on Dec 16, 2026:
     // the stocks are dialed in, so the camera screen carries no
@@ -572,6 +578,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 Circle()
                     .stroke(reticleLocked ? Color.yellow : Color.white, lineWidth: 1.5)
                     .frame(width: 64, height: 64)
+                    .scaleEffect(reticleScale)
+                    .opacity(reticleOpacity)
                     .position(reticlePoint)
                     .allowsHitTesting(false)
             }
@@ -735,16 +743,50 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         }
     }
 
-    /// Show the focus reticle; a plain tap's reticle fades
-    /// after a moment, a lock's stays until it is released.
+    /// Show the focus reticle with its little performance
+    /// (Jared, 2026-12-20): it fades in from nothing while
+    /// shrinking from larger than life to its resting size;
+    /// once it lands, it blinks once - down to 25% opacity,
+    /// never all the way out - comes back to full, and then
+    /// fades away. A lock's reticle plays the entrance and
+    /// then stays, amber, until it is released. Every step
+    /// checks the token, so a fresh tap restarts the whole
+    /// sequence cleanly and no stale step clears a newer
+    /// reticle. The plain tap's full run is one second.
     private func showReticle(at point: CGPoint, locked: Bool) {
         reticleToken += 1
         let token = reticleToken
-        reticlePoint = point
-        reticleLocked = locked
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) {
+            reticleScale = 1.4
+            reticleOpacity = 0
+            reticlePoint = point
+            reticleLocked = locked
+        }
+        withAnimation(.easeOut(duration: 0.25)) {
+            reticleOpacity = 1
+            reticleScale = 1.0
+        }
         if !locked {
-            // One second, then it is gone (Jared,
-            // 2026-12-20; it lingered 1.6s before).
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                guard reticleToken == token, !reticleLocked else { return }
+                withAnimation(.easeInOut(duration: 0.12)) {
+                    reticleOpacity = 0.25
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                    guard reticleToken == token, !reticleLocked else { return }
+                    withAnimation(.easeInOut(duration: 0.12)) {
+                        reticleOpacity = 1
+                    }
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) {
+                guard reticleToken == token, !reticleLocked else { return }
+                withAnimation(.easeOut(duration: 0.15)) {
+                    reticleOpacity = 0
+                }
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                 if reticleToken == token, !reticleLocked {
                     reticlePoint = nil
