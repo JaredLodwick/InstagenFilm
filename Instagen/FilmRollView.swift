@@ -90,7 +90,7 @@ struct FilmRollView: View {
                         Text("Shots you take appear here and develop automatically.")
                     }
                 } else {
-                    ScrollView {
+                    ScrollView(showsIndicators: false) {
                         LazyVGrid(columns: columns, spacing: 2) {
                             ForEach(store.shots) { shot in
                                 FilmShotCell(shot: shot)
@@ -606,6 +606,8 @@ struct ZoomableImageView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UIScrollView {
         let scroll = UIScrollView()
+        scroll.showsVerticalScrollIndicator = false
+        scroll.showsHorizontalScrollIndicator = false
         scroll.delegate = context.coordinator
         scroll.showsHorizontalScrollIndicator = false
         scroll.showsVerticalScrollIndicator = false

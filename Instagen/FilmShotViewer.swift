@@ -319,6 +319,15 @@ struct FilmShotViewer: View {
         .padding(.top, topSafeInset + 4)
         .opacity(chromeHidden ? 0 : 1)
         .allowsHitTesting(!chromeHidden)
+        // The overlay's anchor frame already starts at the
+        // safe area's top, so without this the inset above
+        // was counted twice and the header sat a full
+        // status-bar height too low (Jared, 2026-12-20:
+        // "the header is not at the top of the screen
+        // anymore"). Ignoring the top safe area puts the
+        // header's own layout at the true screen top, where
+        // the padding math belongs.
+        .ignoresSafeArea(edges: .top)
     }
     var body: some View {
         NavigationStack {
@@ -775,6 +784,20 @@ private struct FilmShotPage: View {
         .scaleEffect(dragScale)
         .animation(.interactiveSpring(response: 0.3, dampingFraction: 0.95),
                    value: dragTranslation)
+        // Pagination fit watch (2026-12-20): Jared reports
+        // the settled photo hops up a little when paging.
+        // These lines record what each page computed, so
+        // the hop's source is measured, not guessed.
+        .onAppear {
+            AppLogger.shared.log(.info, "StageFit",
+                "appear size=\(Int(size.width))x\(Int(size.height)) shift=\(String(format: "%.1f", centerShift)) stageH=\(String(format: "%.1f", stageHeight(in: size))) screen=\(Int(UIScreen.main.bounds.height)) id=\(shot.id.uuidString.prefix(8))")
+        }
+        .onChange(of: isSelected) { _, selected in
+            if selected {
+                AppLogger.shared.log(.info, "StageFit",
+                    "selected size=\(Int(size.width))x\(Int(size.height)) shift=\(String(format: "%.1f", centerShift)) stageH=\(String(format: "%.1f", stageHeight(in: size))) screen=\(Int(UIScreen.main.bounds.height)) id=\(shot.id.uuidString.prefix(8))")
+            }
+        }
     }
 
     private func isDeveloped(_ shot: FilmShot) -> Bool {
@@ -1146,8 +1169,8 @@ private struct FilmShotPage: View {
 
     private func cameraDataSection(for shot: FilmShot) -> some View {
         Group {
-            if let captureInfo,
-               captureInfo.cameraModel != nil || !captureInfo.strip.isEmpty || !captureInfo.rows.isEmpty {
+            if let captureInfo {
+                if captureInfo.cameraModel != nil || !captureInfo.strip.isEmpty || !captureInfo.rows.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     if let model = captureInfo.cameraModel {
                         HStack(alignment: .firstTextBaseline) {
@@ -1225,6 +1248,25 @@ private struct FilmShotPage: View {
                 .padding(12)
                 .background(Color.white.opacity(0.05))
                 .clipShape(RoundedRectangle(cornerRadius: 12))
+                } else {
+                    // The read ran and found nothing at all.
+                    // Shown, with what the read saw, so an
+                    // empty result is distinguishable from a
+                    // read that never ran - the two failures
+                    // look identical from outside (2026-12-20).
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("No capture data found in this shot's files.")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.55))
+                        Text(captureInfo.debugSummary)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.white.opacity(0.35))
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(Color.white.opacity(0.05))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
             }
         }
         .task(id: shot.id) {
@@ -1237,11 +1279,17 @@ private struct FilmShotPage: View {
             let dngURL = shot.dngFilename.flatMap { store.url(for: $0) }
             let isRAW = shot.negativeIsRAW
             let hasHDR = shot.developedHDRFilename != nil
-            let diagnostics = shot.diagnostics
+            // The capture record (device, ISO, shutter as
+            // the camera reported them) lives in its own
+            // field, captureInfo - NOT in diagnostics, which
+            // holds the development log. The first version
+            // of this read parsed the wrong field, which is
+            // why the fallback never produced anything.
+            let captureRecord = shot.captureInfo
             captureInfo = await Task.detached(priority: .utility) {
                 Self.readCaptureInfo(negativeURLs: negativeURLs, printURL: printURL,
                                      dngURL: dngURL, negativeIsRAW: isRAW, hasHDR: hasHDR,
-                                     diagnostics: diagnostics)
+                                     captureRecord: captureRecord)
             }.value
             if let captureInfo {
                 AppLogger.shared.log(.info, "Viewer", "captureInfo: \(captureInfo.debugSummary)")
@@ -1251,7 +1299,7 @@ private struct FilmShotPage: View {
 
     private static func readCaptureInfo(negativeURLs: [URL], printURL: URL?,
                                         dngURL: URL?, negativeIsRAW: Bool,
-                                        hasHDR: Bool, diagnostics: String?) -> CaptureInfo {
+                                        hasHDR: Bool, captureRecord: String?) -> CaptureInfo {
         var info = CaptureInfo()
         info.hasHDR = hasHDR
         if negativeIsRAW {
@@ -1356,14 +1404,14 @@ private struct FilmShotPage: View {
             }
         }
 
-        // Fallback: the shot's own capture record, written
-        // into its diagnostics at capture time (device, ISO,
+        // Fallback: the shot's own capture record, stored
+        // on the shot at capture time (device, ISO,
         // shutter as the camera reported them). Fills only
         // what EXIF did not provide.
         func diagValue(_ key: String) -> String? {
-            guard let diagnostics,
-                  let range = diagnostics.range(of: key + "=") else { return nil }
-            let rest = diagnostics[range.upperBound...]
+            guard let captureRecord,
+                  let range = captureRecord.range(of: key + "=") else { return nil }
+            let rest = captureRecord[range.upperBound...]
             guard let first = rest.split(separator: " ").first else { return nil }
             return String(first)
         }
