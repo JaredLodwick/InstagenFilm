@@ -774,26 +774,41 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 // close badge. Long-press opens the style
                 // selection menu (gridMenuStack, below), which
                 // replaces the whole stack until it closes.
-                GlassCircleButton(size: 44) {
-                    let generator = UIImpactFeedbackGenerator(style: .medium)
-                    generator.prepare()
-                    generator.impactOccurred()
-                    // A long press that just opened the menu
-                    // must not also cycle on release.
-                    if !gridMenuOpen {
-                        captureGrid = (captureGrid + 1) % 3
-                    }
-                } label: {
+                // Gesture-driven rather than a Button: a
+                // Button's own press handling swallows
+                // onLongPressGesture entirely (first on-device
+                // test, 2026-12-19 - press-and-hold did
+                // nothing), so the circle is a plain glass
+                // view with tap and long-press gestures; the
+                // tap checks the menu state so a long press's
+                // release does not also cycle.
+                GlassContainer(in: Circle(), level: .clear) {
                     CaptureGridGlyph(mode: captureGrid)
                         .foregroundStyle(.primary)
                         .opacity(captureGrid == 0 ? 0.5 : 1)
+                        .frame(width: 44, height: 44)
                 }
-                .onLongPressGesture(minimumDuration: 0.4) {
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+                .onTapGesture {
                     let generator = UIImpactFeedbackGenerator(style: .medium)
                     generator.prepare()
                     generator.impactOccurred()
-                    openGridMenu()
+                    if !gridMenuOpen {
+                        captureGrid = (captureGrid + 1) % 3
+                    }
                 }
+                .simultaneousGesture(
+                    LongPressGesture(minimumDuration: 0.4)
+                        .onEnded { _ in
+                            let generator = UIImpactFeedbackGenerator(style: .medium)
+                            generator.prepare()
+                            generator.impactOccurred()
+                            openGridMenu()
+                        }
+                )
+                .accessibilityElement(children: .ignore)
+                .accessibilityAddTraits(.isButton)
                 .accessibilityLabel(captureGrid == 0 ? "Capture grid off"
                                     : captureGrid == 1 ? "Capture grid: rule of thirds"
                                     : "Capture grid: golden ratio")
