@@ -359,7 +359,9 @@ extension FilmStock {
     /// the solved grade to x1.70 and the achieved spread to
     /// 0.89 against the 0.65 target, posterising the frame
     /// (shot 52CA7B9A's diagnostics). The print side softens
-    /// to the lineup's norms (key 0.36, contrast 1.0, DMax
+    /// to the lineup's norms (key 0.36 at the time - it
+    /// drops to 0.24 later the same evening, see the printKey
+    /// note below - contrast 1.0, DMax
     /// 2.9); the emulsion side (speeds, sensitivities, gamma)
     /// is untouched, so the colour calibration carries over.
     ///
@@ -429,7 +431,24 @@ extension FilmStock {
             paperDMin: 0.08, paperDMax: 2.9,
             paperCenter: -2.0, paperSteepness: 3.4,
             printCastTarget: SIMD3<Float>(0.65, 1.0, 0.85),
-            printKey: 0.36,
+            // Print key 0.24, not the lineup's 0.34-0.36
+            // (2026-12-19 evening, after shots 752EAE93 /
+            // 07826085): Jared's brief for this stock is to
+            // track the normal photo's rendering, just filmic.
+            // Apple's renderings of these dim interiors key
+            // their medians at 0.12-0.17 display; a 0.36 key
+            // printed them at 0.32-0.35 with grades of
+            // 1.4-1.8 (the shadow cap steepens the grade to
+            // span the brighter anchor) and the bright
+            // backgrounds slammed the paper ceiling - "even
+            // worse, really bright". At 0.24 the offline
+            // replays put the medians at 0.22-0.23, grades at
+            // 1.06-1.35, shadows unchanged (cap-anchored).
+            // Highlights stay brighter than Apple's - their
+            // local tone mapping compresses them to ~0.36,
+            // which no global print curve can follow; that
+            // presence is the filmic part.
+            printKey: 0.24,
             filmBase: SIMD3<Float>(0.95, 0.55, 0.28),
             exposureScale: 1.0,
             monochrome: false)
