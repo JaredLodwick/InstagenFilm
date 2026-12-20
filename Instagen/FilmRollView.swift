@@ -447,8 +447,18 @@ private struct FilmShotCell: View {
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.white)
                 .padding(6)
+                .padding(.top, 14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.black.opacity(0.55))
+                // A gradient, not the old flat scrim with
+                // its hard top edge (Jared, 2026-12-20): the
+                // darkening fades in over the thumbnail and
+                // pools under the text.
+                .background(
+                    LinearGradient(
+                        colors: [Color.black.opacity(0),
+                                 Color.black.opacity(0.55)],
+                        startPoint: .top, endPoint: .bottom)
+                )
             case .developed:
                 stateBadge(icon: nil, text: shot.stockID.displayName)
             case .failed:
