@@ -362,11 +362,15 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // no scrub is running) - the ruler then shows the
     // camera's own stored value.
     @State private var gaugeScrubValue: Double? = nil
-    // The gauge's displayed value: seeded on open, then
-    // spring-follows the target (the scrub / camera value)
-    // so the stream carries velocity and overshoot instead
-    // of tracking the finger stiffly.
-    @State private var gaugeDisplayValue: Double = 0
+    // Release momentum (Jared, 2026-12-19): while the
+    // finger is down the stream tracks it 1:1; on a flick
+    // release this value takes over - it starts at the
+    // release value and springs to the projected rest
+    // point, overshooting into the bounce at the ends.
+    // The camera follows it (clamped) while it runs.
+    @State private var gaugeMomentumValue: Double? = nil
+    @State private var gaugeMomentumToken = UUID()
+    @State private var gaugeMomentumOutcomeAuto = false
 
     /// Live histogram in the viewfinder: the raw feed's RGB
     /// distribution (not the print preview's) - the exposure
@@ -936,21 +940,22 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     private func openGauge(_ kind: GaugeKind, pinned: Bool) {
         lastGaugeKind = kind
         gaugePinned = pinned
-        gaugeDisplayValue = gaugeTargetValue(kind)
         withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
             activeGauge = kind
         }
     }
 
-    /// Where a slider gauge's stream rests for the
-    /// camera's current state: in Auto, the A detent's
-    /// position (3.2 detents below the minimum, so the A
-    /// sits on the centre marker with the minimum tick
-    /// 16pt above it); otherwise the live scrub value, or
-    /// the camera's stored manual value.
+    /// Where a slider gauge's stream sits: the momentum
+    /// value while a release flick is still travelling;
+    /// in Auto, the A detent's position (7.2 detents below
+    /// the minimum, so the A sits on the centre marker
+    /// with the minimum tick 36pt above it); otherwise the
+    /// live scrub value, or the camera's stored manual
+    /// value.
     private func gaugeTargetValue(_ kind: GaugeKind) -> Double {
+        if let momentum = gaugeMomentumValue { return momentum }
         if gaugeIsAuto(kind) {
-            return gaugeRange(kind).lowerBound - gaugePerNotch(kind) * 3.2
+            return gaugeRange(kind).lowerBound - gaugePerNotch(kind) * 7.2
         }
         return gaugeScrubValue ?? gaugeValue(kind)
     }
@@ -965,6 +970,10 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     }
 
     private func beginGaugeDrag(_ kind: GaugeKind) {
+        // A fresh touch cancels any release momentum
+        // still travelling.
+        gaugeMomentumValue = nil
+        gaugeMomentumToken = UUID()
         gaugeDragStartGrid = captureGrid
         gaugeDragStartValue = gaugeValue(kind)
         gaugeDragStartAuto = gaugeIsAuto(kind)
@@ -979,6 +988,75 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         if !gaugePinned {
             closeGauge()
         }
+    }
+
+    /// A manual gauge's drag ended. During the drag the
+    /// stream tracked the finger 1:1; from here, a fast
+    /// enough release hands over to momentum (the stream
+    /// keeps travelling, springs, and bounces at the
+    /// ends), and the gauge closes once it settles. A slow
+    /// release just closes as before.
+    private func endManualDrag(kind: GaugeKind, velocityY: CGFloat, fromRuler: Bool) {
+        gaugeDragCaptured = false
+        let shouldClose = fromRuler || !gaugePinned
+        if !gaugeIsAuto(kind), startMomentum(kind, velocityY: velocityY, closeAfter: shouldClose) {
+            gaugeScrubValue = nil
+            return
+        }
+        gaugeScrubValue = nil
+        if shouldClose {
+            closeGauge()
+        }
+    }
+
+    /// Project the flick's rest point (exponential decay,
+    /// k = 3/s), decide the outcome - past halfway to the
+    /// A detent means Auto, past either end means the end
+    /// itself - and spring the momentum value there with
+    /// enough underdamping to bounce. Returns false when
+    /// the flick was too slow to bother.
+    private func startMomentum(_ kind: GaugeKind, velocityY: CGFloat, closeAfter: Bool) -> Bool {
+        let range = gaugeRange(kind)
+        let perNotch = gaugePerNotch(kind)
+        let scale = (range.upperBound - range.lowerBound) / 160
+        let velocity = Double(velocityY) * scale
+        guard abs(velocity) > perNotch * 3 else { return false }
+        let start = gaugeValue(kind)
+        let rest = start + velocity / 3.0
+        let outcomeAuto = rest < range.lowerBound - perNotch * 3.6
+        let final = outcomeAuto
+            ? range.lowerBound - perNotch * 7.2
+            : min(range.upperBound, max(range.lowerBound, rest))
+        gaugeMomentumOutcomeAuto = outcomeAuto
+        gaugeMomentumValue = start
+        let token = UUID()
+        gaugeMomentumToken = token
+        withAnimation(.spring(response: 0.62, dampingFraction: 0.68)) {
+            gaugeMomentumValue = final
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+            guard gaugeMomentumToken == token, activeGauge == kind else { return }
+            gaugeMomentumValue = nil
+            gaugeScrubValue = nil
+            if closeAfter { closeGauge() }
+        }
+        return true
+    }
+
+    /// While momentum runs, the camera follows it clamped
+    /// to the range; crossing halfway to the A detent
+    /// commits Auto (the display keeps travelling to the
+    /// A on its own from there).
+    private func applyMomentumValue(_ kind: GaugeKind, _ value: Double) {
+        guard activeGauge == kind, !gaugeIsAuto(kind) else { return }
+        let range = gaugeRange(kind)
+        if gaugeMomentumOutcomeAuto, value < range.lowerBound - gaugePerNotch(kind) * 3.6 {
+            gaugeSetAuto(kind, true)
+            gaugeFeedback.selectionChanged()
+            gaugeFeedback.prepare()
+            return
+        }
+        gaugeApply(kind, min(range.upperBound, max(range.lowerBound, value)))
     }
 
     /// Scrub the open gauge. translationHeight is the
@@ -1175,7 +1253,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     if !gaugeDragCaptured { beginGaugeDrag(kind) }
                     scrubGauge(kind, translationHeight: value.translation.height)
                 }
-                .onEnded { _ in endGaugeDrag() }
+                .onEnded { value in endManualDrag(kind: kind, velocityY: value.velocity.height, fromRuler: false) }
         )
         .simultaneousGesture(
             LongPressGesture(minimumDuration: 0.3)
@@ -1211,7 +1289,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             .allowsHitTesting(gaugePinned)
             .transition(.opacity)
         } else {
-            // The A is a detent IN the stream, 16pt
+            // The A is a detent IN the stream, 36pt
             // below the slider's minimum (Jared's model,
             // 2026-12-19): it scrolls with the ruler's
             // detents while the orange marker stays fixed
@@ -1221,14 +1299,13 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             // the marker, one step from snapping in.
             let range = gaugeRange(kind)
             let perNotch = gaugePerNotch(kind)
-            let targetValue = gaugeTargetValue(kind)
-            let displayValue = gaugeDisplayValue
-            // The A detent rides the stream 16pt below the
-            // minimum detent (not one pitch): at the
-            // minimum it hangs 16pt under the marker, and
-            // in Auto the stream rests with it on the
-            // marker (the target value accounts for both).
-            let aOffset = CGFloat((displayValue - range.lowerBound) / perNotch) * 5 + 16
+            let displayValue = gaugeTargetValue(kind)
+            // The A detent rides the stream 36pt below the
+            // minimum detent: at the minimum it hangs 36pt
+            // under the marker, and in Auto the stream
+            // rests with it on the marker (the target value
+            // accounts for both).
+            let aOffset = CGFloat((displayValue - range.lowerBound) / perNotch) * 5 + 36
             // The ruler is Jared's original zoom gauge
             // rotated: its length is the same 0.54 of the
             // width it spans (212pt on his phone) and its
@@ -1261,13 +1338,10 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     }
             }
             .frame(width: 32, height: rulerLength)
-            // The stream springs after the target - an
-            // interpolating spring, so a fast scrub throws
-            // it past the stop and it settles back.
-            .onChange(of: targetValue) { _, newTarget in
-                withAnimation(.interpolatingSpring(stiffness: 260, damping: 26)) {
-                    gaugeDisplayValue = newTarget
-                }
+            // While a release flick travels, the camera
+            // follows the momentum value.
+            .onChange(of: gaugeMomentumValue) { _, newValue in
+                if let newValue { applyMomentumValue(kind, newValue) }
             }
             .position(x: 24, y: centerY)
             .zIndex(6)
@@ -1282,10 +1356,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                         if !gaugeDragCaptured { beginGaugeDrag(kind) }
                         scrubGauge(kind, translationHeight: value.translation.height)
                     }
-                    .onEnded { _ in
-                        gaugeDragCaptured = false
-                        gaugeScrubValue = nil
-                        closeGauge()
+                    .onEnded { value in
+                        endManualDrag(kind: kind, velocityY: value.velocity.height, fromRuler: true)
                     }
             )
         }
