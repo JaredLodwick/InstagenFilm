@@ -25,6 +25,14 @@ struct GaugeRuler: View {
     var majorEvery: Int
     /// Auto mode: the ruler rests dimmed at the last value.
     var dimmed: Bool = false
+    /// Draw the Auto detent (an "A") in the stream, this
+    /// many detents below the range minimum - it is part
+    /// of the same canvas as the notches, so the two can
+    /// never drift onto different planes. Nil hides it.
+    var autoDetentGap: Double? = nil
+    /// Whether Auto is the control's current mode (the A
+    /// draws in the picker's amber).
+    var isAuto: Bool = false
 
     // The zoom ruler's geometry and greys, carried over.
     private let notchThickness: CGFloat = 2.5
@@ -92,6 +100,24 @@ struct GaugeRuler: View {
                                       width: length, height: notchThickness)
                     let path = Path(roundedRect: rect, cornerRadius: notchThickness / 2)
                     context.fill(path, with: .color(Color(white: white).opacity(alpha)))
+                }
+
+                // The Auto detent: an A in the stream at
+                // its detent position below the minimum,
+                // edge-faded like a notch and riding the
+                // same value - one plane with the notches.
+                if let gap = autoDetentGap {
+                    let aOffset = (currentIndex + gap) * pitch
+                    let aY = centerY + aOffset
+                    let aDistFromEdge = halfHeight - abs(aOffset)
+                    if aDistFromEdge > -20 {
+                        var aAlpha: CGFloat = aDistFromEdge < fadeWidth ? max(0, aDistFromEdge / fadeWidth) : 1.0
+                        if dimmed { aAlpha *= 0.35 }
+                        let aText = Text("A")
+                            .font(.system(size: 17, weight: .bold, design: .rounded))
+                            .foregroundColor((isAuto ? Color.orange : Color.white.opacity(0.85)).opacity(aAlpha))
+                        context.draw(aText, at: CGPoint(x: size.width / 2, y: aY))
+                    }
                 }
 
                 // The fixed orange indicator at centre - the

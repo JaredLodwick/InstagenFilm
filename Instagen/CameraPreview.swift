@@ -1031,10 +1031,10 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         gaugeMomentumValue = start
         let token = UUID()
         gaugeMomentumToken = token
-        withAnimation(.spring(response: 0.62, dampingFraction: 0.68)) {
+        withAnimation(.spring(response: 0.62, dampingFraction: 0.62)) {
             gaugeMomentumValue = final
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
             guard gaugeMomentumToken == token, activeGauge == kind else { return }
             gaugeMomentumValue = nil
             gaugeScrubValue = nil
@@ -1312,23 +1312,25 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             // thickness the same 32, bars centred on the
             // track axis as his were.
             let rulerLength = width * 0.54
-            let aOpacity = aOffset >= rulerLength / 2 - 30 ? max(0, (rulerLength / 2 - 6 - aOffset) / 24) : 1
             ZStack {
                 GaugeRuler(
                     value: displayValue,
                     range: range,
                     perNotch: perNotch,
                     majorEvery: gaugeMajorEvery(kind),
-                    dimmed: false
+                    dimmed: false,
+                    autoDetentGap: 7.2,
+                    isAuto: gaugeIsAuto(kind)
                 )
                 .frame(width: 32, height: rulerLength)
-                Text("A")
-                    .font(.system(size: 17, weight: .bold, design: .rounded))
-                    .foregroundStyle(gaugeIsAuto(kind) ? Color.orange : Color.white.opacity(0.85))
+                // The A itself is drawn inside the ruler's
+                // canvas, on the same plane as the notches;
+                // this is only its invisible tap target,
+                // tracking the same offset.
+                Color.clear
                     .frame(width: 44, height: 44)
                     .contentShape(Circle())
                     .offset(y: aOffset)
-                    .opacity(aOpacity)
                     .allowsHitTesting(aOffset < rulerLength / 2 - 26)
                     .onTapGesture {
                         if gaugePinned {
