@@ -1,0 +1,211 @@
+//
+//  ViewfinderLayerSampler.swift
+//  Instagen
+//
+//  The viewfinder's visual layers (the Layers menu):
+//  focus peaking and the live depth map. One sampler
+//  owns both feeds, each on its own capture output in
+//  CameraEngine, following the histogram's pattern -
+//  the outputs are added once at session configuration
+//  and their connections stay disabled until a layer is
+//  turned on, so an off layer delivers no frames and
+//  costs nothing, and a toggle never reconfigures the
+//  session or the photo output (RAW capture is
+//  untouched by design).
+//
+//  Peaking reads the BGRA video feed: half-scale, an
+//  edge pass, a hard threshold, and the survivors
+//  become a white mask (Jared: white peaking) that the
+//  screen composites over the live view. The depth map
+//  renders the depth output's buffer as grayscale -
+//  near bright, far dark, invalid black. The two
+//  layers are mutually exclusive; the engine's layer
+//  mode admits one at a time.
+//
+
+import AVFoundation
+import CoreImage
+import CoreVideo
+import UIKit
+
+enum ViewfinderLayer {
+    case off
+    case peaking
+    case depth
+}
+
+final class ViewfinderLayerSampler: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureDepthDataOutputDelegate {
+    let queue = DispatchQueue(label: "film.layers")
+    var onPeakingImage: ((CGImage) -> Void)?
+    var onDepthImage: ((CGImage) -> Void)?
+    var peakingEnabled = false
+    var depthEnabled = false
+    /// The feed's display orientation, supplied by the
+    /// engine per frame: the video rotation angle the
+    /// preview uses, and whether the front camera is
+    /// live (its feed mirrors). The raw buffers arrive
+    /// in sensor orientation; the published images are
+    /// baked upright so the screen can lay them over
+    /// the preview as-is.
+    var orientationProvider: (() -> (angle: CGFloat, mirrored: Bool))?
+
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    private var lastPeakingAt: CFAbsoluteTime = 0
+    private var lastDepthAt: CFAbsoluteTime = 0
+
+    /// Map the preview's rotation angle (+ mirroring) to
+    /// the EXIF orientation that makes a raw buffer
+    /// upright: angle 90 is portrait's rotate-90-CW
+    /// (.right), and so on around the compass.
+    private func exifOrientation() -> Int32 {
+        let (angle, mirrored) = orientationProvider?() ?? (90, false)
+        let base: CGImagePropertyOrientation
+        switch angle {
+        case 90: base = .right
+        case 180: base = .down
+        case 270: base = .left
+        default: base = .up
+        }
+        guard mirrored else { return base.rawValue }
+        switch base {
+        case .up: return CGImagePropertyOrientation.upMirrored.rawValue
+        case .right: return CGImagePropertyOrientation.rightMirrored.rawValue
+        case .down: return CGImagePropertyOrientation.downMirrored.rawValue
+        case .left: return CGImagePropertyOrientation.leftMirrored.rawValue
+        default: return base.rawValue
+        }
+    }
+
+    /// Render an oriented CIImage to a CGImage with its
+    /// extent normalized to the origin.
+    private func render(_ image: CIImage) -> CGImage? {
+        let extent = image.extent
+        guard extent.width > 1, extent.height > 1 else { return nil }
+        let normalized = image.transformed(by: CGAffineTransform(translationX: -extent.origin.x, y: -extent.origin.y))
+        return ciContext.createCGImage(normalized, from: normalized.extent)
+    }
+
+    // MARK: Focus peaking (video feed)
+
+    func captureOutput(_ output: AVCaptureOutput,
+                       didOutput sampleBuffer: CMSampleBuffer,
+                       from connection: AVCaptureConnection) {
+        guard peakingEnabled else { return }
+        let now = CFAbsoluteTimeGetCurrent()
+        guard now - lastPeakingAt >= 0.05 else { return }  // ~20 Hz is plenty for a focus aid
+        lastPeakingAt = now
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+
+        // Upright first, at half scale: peaking reads
+        // local contrast, not pixels, and the mask is
+        // displayed scaled back up over the viewfinder.
+        let frame = CIImage(cvPixelBuffer: pixelBuffer)
+            .oriented(forExifOrientation: exifOrientation())
+            .transformed(by: CGAffineTransform(scaleX: 0.5, y: 0.5))
+
+        guard let edges = CIFilter(name: "CIEdges", parameters: [
+            kCIInputImageKey: frame,
+            kCIInputIntensityKey: 2.5
+        ])?.outputImage else { return }
+
+        // Threshold: strength * 8 - 3.2, clamped by the
+        // render - soft focus stays invisible, genuinely
+        // sharp edges saturate to full.
+        guard let thresholded = CIFilter(name: "CIColorMatrix", parameters: [
+            kCIInputImageKey: edges,
+            "inputRVector": CIVector(x: 8, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: 8, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: 8, w: 0),
+            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+            "inputBiasVector": CIVector(x: -3.2, y: -3.2, z: -3.2, w: 0)
+        ])?.outputImage else { return }
+
+        // Move the strength into the alpha channel, then
+        // blend white over transparency through it: the
+        // mask is white exactly where the frame is sharp.
+        guard let strengthAlpha = CIFilter(name: "CIColorMatrix", parameters: [
+            kCIInputImageKey: thresholded,
+            "inputRVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+            "inputAVector": CIVector(x: 1, y: 0, z: 0, w: 0),
+            "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0)
+        ])?.outputImage,
+        let mask = CIFilter(name: "CIBlendWithMask", parameters: [
+            kCIInputImageKey: CIImage(color: .white).cropped(to: frame.extent),
+            kCIInputBackgroundImageKey: CIImage(color: .clear).cropped(to: frame.extent),
+            kCIInputMaskImageKey: strengthAlpha
+        ])?.outputImage else { return }
+
+        if let cgImage = render(mask) {
+            onPeakingImage?(cgImage)
+        }
+    }
+
+    // MARK: Depth map (depth feed)
+
+    func depthDataOutput(_ output: AVCaptureDepthDataOutput,
+                         didOutput depthData: AVDepthData,
+                         timestamp: CMTime,
+                         connection: AVCaptureConnection) {
+        guard depthEnabled else { return }
+        let now = CFAbsoluteTimeGetCurrent()
+        guard now - lastDepthAt >= 0.05 else { return }
+        lastDepthAt = now
+
+        // Work in Float32 depth (metres) whatever the
+        // format delivered - converting also turns
+        // disparity into true depth.
+        let converted = depthData.depthDataType == kCVPixelFormatType_DepthFloat32
+            ? depthData
+            : depthData.converting(toDepthDataType: kCVPixelFormatType_DepthFloat32)
+        let map = converted.depthDataMap
+        let width = CVPixelBufferGetWidth(map)
+        let height = CVPixelBufferGetHeight(map)
+        guard width > 0, height > 0 else { return }
+
+        CVPixelBufferLockBaseAddress(map, .readOnly)
+        guard let base = CVPixelBufferGetBaseAddress(map) else {
+            CVPixelBufferUnlockBaseAddress(map, .readOnly)
+            return
+        }
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(map)
+        let floats = base.assumingMemoryBound(to: Float32.self)
+
+        // Grayscale: 0.25 m and nearer is white, 6 m and
+        // beyond is black, invalid readings are black.
+        var gray = [UInt8](repeating: 0, count: width * height)
+        let near: Float32 = 0.25
+        let far: Float32 = 6.0
+        for row in 0..<height {
+            let rowFloats = floats + (row * bytesPerRow) / MemoryLayout<Float32>.size
+            for col in 0..<width {
+                let d = rowFloats[col]
+                guard d.isFinite, d > 0 else { continue }
+                let t = min(max((d - near) / (far - near), 0), 1)
+                gray[row * width + col] = UInt8((1 - t) * 255)
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(map, .readOnly)
+
+        guard let provider = CGDataProvider(data: Data(gray) as CFData),
+              let rawImage = CGImage(width: width,
+                                     height: height,
+                                     bitsPerComponent: 8,
+                                     bitsPerPixel: 8,
+                                     bytesPerRow: width,
+                                     space: CGColorSpaceCreateDeviceGray(),
+                                     bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+                                     provider: provider,
+                                     decode: nil,
+                                     shouldInterpolate: false,
+                                     intent: .defaultIntent) else { return }
+
+        // Bake the display orientation in, same as the
+        // peaking path, so the screen overlays it as-is.
+        let oriented = CIImage(cgImage: rawImage).oriented(forExifOrientation: exifOrientation())
+        if let cgImage = render(oriented) {
+            onDepthImage?(cgImage)
+        }
+    }
+}

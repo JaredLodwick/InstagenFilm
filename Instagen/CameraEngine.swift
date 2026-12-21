@@ -101,6 +101,24 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
     }
     private let histogramOutput = AVCaptureVideoDataOutput()
     private let histogramSampler = HistogramSampler()
+
+    // Viewfinder layers (ViewfinderLayerSampler.swift):
+    // peaking reads its own BGRA output, the depth map
+    // a depth data output. Both are added once at
+    // session configuration with their connections
+    // disabled; setLayerMode enables one at a time.
+    // Neither is in the capture path - the photo output
+    // and its RAW configuration are never touched by a
+    // layer toggle.
+    var onLayerImage: ((ViewfinderLayer, CGImage) -> Void)? {
+        didSet {
+            layerSampler.onPeakingImage = { [weak self] image in self?.onLayerImage?(.peaking, image) }
+            layerSampler.onDepthImage = { [weak self] image in self?.onLayerImage?(.depth, image) }
+        }
+    }
+    private let layerVideoOutput = AVCaptureVideoDataOutput()
+    private let depthDataOutput = AVCaptureDepthDataOutput()
+    private let layerSampler = ViewfinderLayerSampler()
     var onCameraAccessDenied: (() -> Void)?
     var onLastPhoto: ((UIImage) -> Void)?
     var onCapture: ((CapturedPhoto) -> Void)?
@@ -287,6 +305,38 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
                         self.session.addOutput(self.histogramOutput)
                         self.histogramOutput.connection(with: .video)?.isEnabled = self.histogramSampler.isEnabled
                     }
+                }
+
+                // Viewfinder layers feed (ViewfinderLayerSampler.swift):
+                // a third BGRA output for peaking plus a depth
+                // data output for the depth map, delegates
+                // attached, connections disabled - setLayerMode
+                // enables one at a time. If the active format
+                // offers no depth, the depth output simply
+                // never delivers; nothing forces a format
+                // change for it.
+                if !self.session.outputs.contains(self.layerVideoOutput) {
+                    self.layerVideoOutput.videoSettings = [
+                        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+                    ]
+                    self.layerVideoOutput.alwaysDiscardsLateVideoFrames = true
+                    self.layerVideoOutput.setSampleBufferDelegate(self.layerSampler,
+                                                                   queue: self.layerSampler.queue)
+                    if self.session.canAddOutput(self.layerVideoOutput) {
+                        self.session.addOutput(self.layerVideoOutput)
+                        self.layerVideoOutput.connection(with: .video)?.isEnabled = false
+                    }
+                }
+                if !self.session.outputs.contains(self.depthDataOutput) {
+                    self.depthDataOutput.setDelegate(self.layerSampler, callbackQueue: self.layerSampler.queue)
+                    self.depthDataOutput.isFilteringEnabled = true
+                    if self.session.canAddOutput(self.depthDataOutput) {
+                        self.session.addOutput(self.depthDataOutput)
+                        self.depthDataOutput.connection(with: .depthData)?.isEnabled = false
+                    }
+                }
+                self.layerSampler.orientationProvider = { [weak self] in
+                    (self?.currentVideoRotationAngle() ?? 90, self?.isUsingFrontCamera ?? false)
                 }
 
                 self.configureDepthDelivery()
@@ -1580,6 +1630,24 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
         histogramSampler.isEnabled = enabled
         sessionQueue.async { [weak self] in
             self?.histogramOutput.connection(with: .video)?.isEnabled = enabled
+        }
+    }
+
+    // MARK: Viewfinder layers
+
+    /// Turn one viewfinder layer on, or all off. The two
+    /// layers are mutually exclusive (Jared, 2026-12-20):
+    /// enabling one disables the other's feed, and off
+    /// disables both. Only data-output connections
+    /// change - the session is never reconfigured and
+    /// the photo output is untouched, so RAW capture
+    /// cannot be affected by a layer toggle.
+    func setLayerMode(_ mode: ViewfinderLayer) {
+        layerSampler.peakingEnabled = mode == .peaking
+        layerSampler.depthEnabled = mode == .depth
+        sessionQueue.async { [weak self] in
+            self?.layerVideoOutput.connection(with: .video)?.isEnabled = mode == .peaking
+            self?.depthDataOutput.connection(with: .depthData)?.isEnabled = mode == .depth
         }
     }
 

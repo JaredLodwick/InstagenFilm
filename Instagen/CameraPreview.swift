@@ -25,6 +25,9 @@ struct CameraPreview: UIViewRepresentable {
     var horizontalSwipesEnabled: Bool = true
     var onSwipeUp: (() -> Void)? = nil
     var onSwipeDown: (() -> Void)? = nil
+    /// Pinch on the viewfinder: true steps one lens up,
+    /// false one lens down (the screen clamps, no cycling).
+    var onPinchLens: ((Bool) -> Void)? = nil
     var onTap: (() -> Void)? = nil
     /// Tap-to-focus: receives the point in device coordinates
     /// (converted exactly by the preview layer) and in view
@@ -74,12 +77,17 @@ struct CameraPreview: UIViewRepresentable {
         down.cancelsTouchesInView = false
         tap.cancelsTouchesInView = false
 
+        // Pinch: snap one lens down (closed) or up (out)
+        let pinch = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePinch(_:)))
+        pinch.cancelsTouchesInView = false
+
         view.addGestureRecognizer(left)
         view.addGestureRecognizer(right)
         view.addGestureRecognizer(up)
         view.addGestureRecognizer(down)
         view.addGestureRecognizer(tap)
         view.addGestureRecognizer(longPress)
+        view.addGestureRecognizer(pinch)
 
         return view
     }
@@ -92,7 +100,7 @@ struct CameraPreview: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onSwipeUp: onSwipeUp, onSwipeDown: onSwipeDown, onTap: onTap,
+        Coordinator(onSwipeUp: onSwipeUp, onSwipeDown: onSwipeDown, onPinchLens: onPinchLens, onTap: onTap,
                     onFocusTap: onFocusTap, onLockTap: onLockTap)
     }
 
@@ -104,17 +112,21 @@ struct CameraPreview: UIViewRepresentable {
 
         private let onSwipeUp: (() -> Void)?
         private let onSwipeDown: (() -> Void)?
+        private let onPinchLens: ((Bool) -> Void)?
+        /// One lens step per pinch, however far it travels.
+        private var pinchStepped = false
         private let onTap: (() -> Void)?
         private let onFocusTap: ((CGPoint, CGPoint) -> Void)?
         private let onLockTap: ((CGPoint, CGPoint) -> Void)?
         var viewFinderRect: CGRect = .zero
         var horizontalSwipesEnabled: Bool = true
 
-        init(onSwipeUp: (() -> Void)?, onSwipeDown: (() -> Void)?, onTap: (() -> Void)?,
+        init(onSwipeUp: (() -> Void)?, onSwipeDown: (() -> Void)?, onPinchLens: ((Bool) -> Void)?, onTap: (() -> Void)?,
              onFocusTap: ((CGPoint, CGPoint) -> Void)?,
              onLockTap: ((CGPoint, CGPoint) -> Void)?) {
             self.onSwipeUp = onSwipeUp
             self.onSwipeDown = onSwipeDown
+            self.onPinchLens = onPinchLens
             self.onTap = onTap
             self.onFocusTap = onFocusTap
             self.onLockTap = onLockTap
@@ -155,6 +167,29 @@ struct CameraPreview: UIViewRepresentable {
                 // Swipe down on the camera view -> open settings
                 AppLogger.shared.log(.info, "Camera", "User swiped screen down (open settings)")
                 onSwipeDown?()
+            default:
+                break
+            }
+        }
+
+        /// Pinch to snap lenses: crossing the threshold
+        /// steps exactly one lens - out to the next
+        /// highest, closed to the next lowest - and the
+        /// latch holds until the fingers lift, so one
+        /// pinch is one step (Jared, 2026-12-20).
+        @objc func handlePinch(_ gesture: UIPinchGestureRecognizer) {
+            switch gesture.state {
+            case .began:
+                pinchStepped = false
+            case .changed:
+                guard !pinchStepped else { return }
+                if gesture.scale > 1.22 {
+                    pinchStepped = true
+                    onPinchLens?(true)
+                } else if gesture.scale < 0.82 {
+                    pinchStepped = true
+                    onPinchLens?(false)
+                }
             default:
                 break
             }
@@ -550,6 +585,19 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 openRoll()
             }, onSwipeDown: {
                 if !rollPresented && !settingsPresented { openSettings() }
+            }, onPinchLens: { up in
+                // One lens step, clamped at the ends (the
+                // engine reports whether a switch really
+                // happened) - the pop fires only on a
+                // switch, the zoom button's label follows
+                // the published lens, and the lens menu
+                // stays shut (Jared, 2026-12-20).
+                guard !camera.isRecordingVideo else { return }
+                if camera.stepLens(up: up) {
+                    let generator = UIImpactFeedbackGenerator(style: .medium)
+                    generator.prepare()
+                    generator.impactOccurred()
+                }
             }, onTap: {
                 // A viewfinder tap dismisses an open gauge -
                 // pinned ones by design, and any other open
@@ -2070,33 +2118,36 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 Spacer()
 
                 // Layers button - the visual-layers menu
-                // (focus peaking, depth map). The layers
-                // themselves land next round; the entries
-                // are present but disabled until then.
+                // (focus peaking, depth map). One layer at
+                // a time: tapping the active one turns it
+                // off, tapping the other switches straight
+                // over (the engine's layer mode is a single
+                // value, so exclusivity is structural).
                 // Settings moved to the swipe-down page
                 // (2026-12-20).
                 Menu {
                     Button {
+                        camera.setLayerMode(camera.layerMode == .peaking ? .off : .peaking)
                     } label: {
-                        Label("Focus Peaking", systemImage: "scope")
+                        Label("Focus Peaking", systemImage: camera.layerMode == .peaking ? "checkmark" : "scope")
                     }
-                    .disabled(true)
                     Button {
+                        camera.setLayerMode(camera.layerMode == .depth ? .off : .depth)
                     } label: {
-                        Label("Depth Map", systemImage: "cube.transparent")
+                        Label("Depth Map", systemImage: camera.layerMode == .depth ? "checkmark" : "cube.transparent")
                     }
-                    .disabled(true)
                 } label: {
                     GlassContainer(in: Circle(), level: .clear) {
                         Image(systemName: "square.stack.3d.up")
                             .symbolRenderingMode(.hierarchical)
                             .font(.system(size: 20, weight: .semibold))
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(.white)
                             .rotationEffect(rotationAngle)
                             .frame(width: 44, height: 44)
                     }
                     .frame(width: 44, height: 44)
                 }
+                .tint(.white)
                 .opacity(camera.isRecordingVideo ? 0 : 1)
                 .disabled(camera.isRecordingVideo)
                 .animation(.easeInOut(duration: 0.2), value: camera.isRecordingVideo)
@@ -2315,6 +2366,41 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
 
             previewView(width: width, viewFinderTop: viewFinderTop, viewFinderHeight: viewFinderHeight, baseViewFinderHeight: baseViewFinderHeight, slideUpDistance: slideUpDistance)
                 .opacity(screenshotBackgroundFilename.isEmpty ? 1.0 : 0)
+
+            // Viewfinder layers (Layers menu; sampler in
+            // ViewfinderLayerSampler.swift). The depth map
+            // replaces the live view inside the finder;
+            // peaking lays its white mask over it. One at
+            // a time - the layer mode is a single value.
+            if camera.layerMode == .depth {
+                ZStack {
+                    Color.black
+                    if let depthImage = camera.depthImage {
+                        Image(depthImage, scale: 1, orientation: .up, label: Text("Depth map"))
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        Text("Depth isn't available on this lens")
+                            .font(.footnote)
+                            .foregroundStyle(.white.opacity(0.6))
+                    }
+                }
+                .frame(width: width, height: viewFinderHeight)
+                .clipped()
+                .position(x: width / 2, y: viewFinderTop + viewFinderHeight / 2)
+                .allowsHitTesting(false)
+                .zIndex(0.06)
+            }
+            if camera.layerMode == .peaking, let peakingImage = camera.peakingImage {
+                Image(peakingImage, scale: 1, orientation: .up, label: Text("Focus peaking"))
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: width, height: viewFinderHeight)
+                    .clipped()
+                    .position(x: width / 2, y: viewFinderTop + viewFinderHeight / 2)
+                    .allowsHitTesting(false)
+                    .zIndex(0.06)
+            }
 
             // Screenshot background image/video — fits within the viewfinder cutout
             if !screenshotBackgroundFilename.isEmpty,

@@ -94,6 +94,11 @@ protocol CameraCoordinating: ObservableObject {
     @MainActor var histogramBlue: [Float] { get }
     @MainActor var histogramEnabled: Bool { get }
     @MainActor func setHistogramEnabled(_ enabled: Bool)
+    @MainActor var layerMode: ViewfinderLayer { get }
+    @MainActor func setLayerMode(_ mode: ViewfinderLayer)
+    @MainActor var peakingImage: CGImage? { get }
+    @MainActor var depthImage: CGImage? { get }
+    @MainActor func stepLens(up: Bool) -> Bool
 }
 
 
@@ -193,6 +198,16 @@ final class CameraOrchestrator: NSObject, CameraCoordinating {
                 self?.histogramRed = red
                 self?.histogramGreen = green
                 self?.histogramBlue = blue
+            }
+        }
+
+        cameraEngine.onLayerImage = { [weak self] layer, image in
+            Task { @MainActor in
+                switch layer {
+                case .peaking: self?.peakingImage = image
+                case .depth: self?.depthImage = image
+                case .off: break
+                }
             }
         }
 
@@ -393,11 +408,38 @@ final class CameraOrchestrator: NSObject, CameraCoordinating {
     @MainActor @Published var histogramGreen: [Float] = []
     @MainActor @Published var histogramBlue: [Float] = []
     @MainActor @Published var histogramEnabled = false
+    @MainActor @Published var layerMode: ViewfinderLayer = .off
+    @MainActor @Published var peakingImage: CGImage?
+    @MainActor @Published var depthImage: CGImage?
 
     @MainActor
     func setHistogramEnabled(_ enabled: Bool) {
         histogramEnabled = enabled
         cameraEngine.setHistogramEnabled(enabled)
+    }
+
+    @MainActor
+    func setLayerMode(_ mode: ViewfinderLayer) {
+        layerMode = mode
+        cameraEngine.setLayerMode(mode)
+    }
+
+    /// Pinch stepping (the viewfinder's pinch
+    /// recognizer): one lens up or down from the
+    /// current one, clamped at both ends - no cycling
+    /// (Jared, 2026-12-20). Returns true when a switch
+    /// actually happened, so the caller can pop the
+    /// haptic only then. The zoom button's label follows
+    /// on its own: this is the same selectLens path the
+    /// lens gauge uses, and nothing here opens the menu.
+    @MainActor
+    func stepLens(up: Bool) -> Bool {
+        let count = lensOptionCount
+        guard count > 1 else { return false }
+        let target = currentLensIndex + (up ? 1 : -1)
+        guard target >= 0, target < count else { return false }
+        selectLens(at: target)
+        return true
     }
 
     /// A camera switch resets the device itself to auto
