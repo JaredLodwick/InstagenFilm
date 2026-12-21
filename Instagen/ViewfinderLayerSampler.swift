@@ -52,6 +52,8 @@ final class ViewfinderLayerSampler: NSObject, AVCaptureVideoDataOutputSampleBuff
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private var lastPeakingAt: CFAbsoluteTime = 0
     private var lastDepthAt: CFAbsoluteTime = 0
+    private var peakingFrameCount = 0
+    private var depthFrameCount = 0
 
     /// Map the preview's rotation angle (+ mirroring) to
     /// the EXIF orientation that makes a raw buffer
@@ -139,6 +141,27 @@ final class ViewfinderLayerSampler: NSObject, AVCaptureVideoDataOutputSampleBuff
 
         if let cgImage = render(mask) {
             onPeakingImage?(cgImage)
+            peakingFrameCount += 1
+            if peakingFrameCount == 1 {
+                AppLogger.shared.log(.info, "Layers", "peaking: first frame processed, mask \(cgImage.width)x\(cgImage.height)")
+            }
+            if peakingFrameCount % 60 == 0 {
+                // What did the threshold let through? Scan
+                // a small render of the mask for its max
+                // alpha: 0 means the threshold is eating
+                // every edge in this light.
+                let probe = mask.transformed(by: CGAffineTransform(scaleX: 0.1, y: 0.1))
+                if let small = render(probe),
+                   let data = small.dataProvider?.data,
+                   let bytes = CFDataGetBytePtr(data) {
+                    let count = CFDataGetLength(data) / 4
+                    var maxAlpha: UInt8 = 0
+                    for i in 0..<count {
+                        maxAlpha = max(maxAlpha, bytes[i * 4 + 3])
+                    }
+                    AppLogger.shared.log(.info, "Layers", "peaking: frame \(peakingFrameCount), mask max alpha=\(maxAlpha)")
+                }
+            }
         }
     }
 
@@ -201,6 +224,10 @@ final class ViewfinderLayerSampler: NSObject, AVCaptureVideoDataOutputSampleBuff
                                      shouldInterpolate: false,
                                      intent: .defaultIntent) else { return }
 
+        depthFrameCount += 1
+        if depthFrameCount == 1 {
+            AppLogger.shared.log(.info, "Layers", "depth: first frame, map \(width)x\(height) type=\(converted.depthDataType)")
+        }
         // Bake the display orientation in, same as the
         // peaking path, so the screen overlays it as-is.
         let oriented = CIImage(cgImage: rawImage).oriented(forExifOrientation: exifOrientation())

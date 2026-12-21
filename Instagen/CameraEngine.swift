@@ -335,6 +335,7 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
                         self.depthDataOutput.connection(with: .depthData)?.isEnabled = false
                     }
                 }
+                AppLogger.shared.log(.info, "Layers", "config: layerVideo in session=\(self.session.outputs.contains(self.layerVideoOutput)), depth in session=\(self.session.outputs.contains(self.depthDataOutput)), format depth formats=\(device.activeFormat.supportedDepthDataFormats.count)")
                 self.layerSampler.orientationProvider = { [weak self] in
                     (self?.currentVideoRotationAngle() ?? 90, self?.isUsingFrontCamera ?? false)
                 }
@@ -1646,8 +1647,12 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
         layerSampler.peakingEnabled = mode == .peaking
         layerSampler.depthEnabled = mode == .depth
         sessionQueue.async { [weak self] in
-            self?.layerVideoOutput.connection(with: .video)?.isEnabled = mode == .peaking
-            self?.depthDataOutput.connection(with: .depthData)?.isEnabled = mode == .depth
+            guard let self else { return }
+            self.layerVideoOutput.connection(with: .video)?.isEnabled = mode == .peaking
+            self.depthDataOutput.connection(with: .depthData)?.isEnabled = mode == .depth
+            let vc = self.layerVideoOutput.connection(with: .video)
+            let dc = self.depthDataOutput.connection(with: .depthData)
+            AppLogger.shared.log(.info, "Layers", "setLayerMode \(mode): video conn exists=\(vc != nil) enabled=\(vc?.isEnabled ?? false) active=\(vc?.isActive ?? false); depth conn exists=\(dc != nil) enabled=\(dc?.isEnabled ?? false) active=\(dc?.isActive ?? false)")
         }
     }
 
