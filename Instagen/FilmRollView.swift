@@ -12,8 +12,12 @@
 //  save themselves to Photos - there is no save button anywhere.
 //
 //  Presented full-page from the camera screen's roll button (the
-//  camera session stops while it is up); the X in the toolbar is
-//  the way back - a full-screen cover has no swipe-to-dismiss.
+//  camera session stops while it is up). The way back is the X in
+//  the toolbar or a pull down from the top of the grid (Jared,
+//  2026-12-20 - a full-screen cover has no built-in pull to
+//  dismiss, and the grid's scroll view swallows the pull, so the
+//  roll implements its own; the gap predates the fork, it was in
+//  the original app too).
 //  Reads the store and lab from the environment (injected at the
 //  app root in InstagenFilmApp).
 //
@@ -93,6 +97,15 @@ struct FilmRollView: View {
         return seen
     }
 
+    /// Pull-to-dismiss (see rollPullGesture): how far the
+    /// whole roll has been pulled down from the top of the
+    /// grid, whether the pull owns the current drag, and the
+    /// grid content's offset in its scroll view (0 at rest at
+    /// the top, negative once scrolled up).
+    @State private var pullOffset: CGFloat = 0
+    @State private var pullEngaged = false
+    @State private var scrollMinY: CGFloat = 0
+
     private let columns = [
         GridItem(.flexible(), spacing: 2),
         GridItem(.flexible(), spacing: 2),
@@ -127,10 +140,22 @@ struct FilmRollView: View {
                             }
                         }
                         .padding(2)
+                        .background {
+                            // The grid's top edge inside the
+                            // scroll view: how the pull gesture
+                            // knows the grid is at its top.
+                            GeometryReader { geo in
+                                Color.clear.preference(
+                                    key: RollScrollOffsetKey.self,
+                                    value: geo.frame(in: .named("rollGridScroll")).minY)
+                            }
+                        }
                         .onPreferenceChange(CellFramePreferenceKey.self) { frames in
                             cellFrames = frames
                         }
                     }
+                    .coordinateSpace(name: "rollGridScroll")
+                    .scrollDisabled(pullEngaged)
                 }
             }
             .background(Color.black)
@@ -180,6 +205,9 @@ struct FilmRollView: View {
                 }
             }
         }
+        .offset(y: pullOffset)
+        .simultaneousGesture(rollPullGesture)
+        .onPreferenceChange(RollScrollOffsetKey.self) { scrollMinY = $0 }
         // The viewer is an overlay over the whole stack (nav bar
         // included), NOT a cover: a cover's own slide transition
         // ran underneath its hero animation and ate it, and
@@ -225,6 +253,54 @@ struct FilmRollView: View {
                     .zIndex(2)
             }
         }
+    }
+
+    // MARK: Pull to dismiss
+
+    /// Pull down from the top of the grid and the whole roll
+    /// follows the finger, 1:1; let go past the threshold (or
+    /// with a downward flick's momentum behind it) and it
+    /// flies off the bottom back to the camera, otherwise it
+    /// springs home. The drag is simultaneous with the grid's
+    /// own scrolling and only ever engages from the very top
+    /// on a downward pull; the moment it engages, the grid's
+    /// scrolling is disabled so the two never fight over the
+    /// same drag. Inert while the viewer or a hero flight is
+    /// up - the viewer's own pull-down owns those drags.
+    private var rollPullGesture: some Gesture {
+        DragGesture(minimumDistance: 8)
+            .onChanged { value in
+                guard selectedShotID == nil, !heroFlying else { return }
+                if !pullEngaged {
+                    guard scrollMinY >= -0.5,
+                          value.translation.height > 0 else { return }
+                    pullEngaged = true
+                }
+                pullOffset = max(0, value.translation.height)
+            }
+            .onEnded { value in
+                guard pullEngaged else { return }
+                pullEngaged = false
+                if pullOffset > 130
+                    || value.predictedEndTranslation.height > 300 {
+                    // Fly off, then dismiss inside a disabled
+                    // transaction: the page is already off the
+                    // screen, so the cover's own slide-down
+                    // would only replay the trip.
+                    withAnimation(.easeIn(duration: 0.22)) {
+                        pullOffset = UIScreen.main.bounds.height
+                    } completion: {
+                        var instant = Transaction()
+                        instant.disablesAnimations = true
+                        withTransaction(instant) { dismiss() }
+                    }
+                } else {
+                    withAnimation(.spring(response: 0.35,
+                                          dampingFraction: 0.85)) {
+                        pullOffset = 0
+                    }
+                }
+            }
     }
 
     // MARK: Hero flight
@@ -386,6 +462,15 @@ struct FilmRollView: View {
 
 /// Grid cell frames (window coordinates), keyed by shot - the
 /// raw material for the viewer's thumbnail hero.
+/// The grid content's top edge within its scroll view,
+/// reported by a background reader on the grid itself.
+private struct RollScrollOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
 private struct CellFramePreferenceKey: PreferenceKey {
     static var defaultValue: [UUID: CGRect] = [:]
     static func reduce(value: inout [UUID: CGRect],
