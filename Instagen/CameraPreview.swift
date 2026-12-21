@@ -575,6 +575,11 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // Screenshot background for app store screenshots
     @AppStorage("settings.screenshotBackgroundFilename") private var screenshotBackgroundFilename: String = ""
     @AppStorage("settings.debugView") private var debugView: Bool = false
+    // Control layout schema (see SettingsSheetView):
+    // Style 1 keeps every control on the viewfinder tool
+    // stack; Style 2 moves the focus and lens buttons
+    // into the camera footer, so the stack drops them.
+    @AppStorage("settings.controlLayout") private var controlLayout: Int = 1
     private func deviceSupportsHaptics() -> Bool {
         #if targetEnvironment(simulator)
         return false
@@ -1116,12 +1121,14 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 gaugeButton(kind: .iso, systemImage: "",
                             lit: camera.manualExposureEnabled || activeGauge == .iso,
                             label: "ISO controls", text: "ISO")
-                // Manual focus: its gauge is the lens
-                // ruler with an Auto step. Lit while focus
-                // is manual or its gauge is open.
-                gaugeButton(kind: .focus, systemImage: "focus",
-                            lit: camera.manualFocusEnabled || activeGauge == .focus,
-                            label: "Focus controls")
+                if controlLayout == 1 {
+                    // Manual focus: its gauge is the lens
+                    // ruler with an Auto step. Lit while focus
+                    // is manual or its gauge is open.
+                    gaugeButton(kind: .focus, systemImage: "focus",
+                                lit: camera.manualFocusEnabled || activeGauge == .focus,
+                                label: "Focus controls")
+                }
                 // Manual white balance: its gauge is the
                 // temperature ruler with an Auto step. Lit
                 // while white balance is manual or its
@@ -1212,62 +1219,67 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                         .animation(.easeInOut, value: rotationAngle)
                 }
                 .accessibilityLabel(printPreviewEnabled ? "Print preview on" : "Print preview off")
-                // Zoom / lens selection: a multi-select,
-                // on the capture grid's pattern (Jared,
-                // 2026-12-20 - he asked for the lens control
-                // to use the same slider menu with the three
-                // options inside). The button shows the live
-                // zoom factor. Tap cycles the lenses. Press
-                // and drag grows the lens gauge's notch out
-                // of the viewfinder's left edge with the
-                // lens options inside it; the thumb stays
-                // down and the options scroll with it 1:1,
-                // the lens at the centre selected and
-                // switching live; releasing settles the
-                // stream with the selection centred. Press and hold instead
-                // pins the notch open - tap an option to
-                // pick, or tap the viewfinder to dismiss.
-                // Gesture-driven rather than a Button, for
-                // the grid button's reason: a Button's own
-                // press handling swallows long-press
-                // gestures entirely.
-                GlassContainer(in: Circle(), level: .clear) {
-                    Text(zoomLabel)
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 44, height: 44)
-                        .rotationEffect(rotationAngle)
-                        .animation(.easeInOut, value: rotationAngle)
+                if controlLayout == 1 {
+                    // Zoom / lens selection (Style 1 only -
+                    // under Style 2 the lens button lives in
+                    // the camera footer, above the roll
+                    // thumbnail): a multi-select,
+                    // on the capture grid's pattern (Jared,
+                    // 2026-12-20 - he asked for the lens control
+                    // to use the same slider menu with the three
+                    // options inside). The button shows the live
+                    // zoom factor. Tap cycles the lenses. Press
+                    // and drag grows the lens gauge's notch out
+                    // of the viewfinder's left edge with the
+                    // lens options inside it; the thumb stays
+                    // down and the options scroll with it 1:1,
+                    // the lens at the centre selected and
+                    // switching live; releasing settles the
+                    // stream with the selection centred. Press and hold instead
+                    // pins the notch open - tap an option to
+                    // pick, or tap the viewfinder to dismiss.
+                    // Gesture-driven rather than a Button, for
+                    // the grid button's reason: a Button's own
+                    // press handling swallows long-press
+                    // gestures entirely.
+                    GlassContainer(in: Circle(), level: .clear) {
+                        Text(zoomLabel)
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 44, height: 44)
+                            .rotationEffect(rotationAngle)
+                            .animation(.easeInOut, value: rotationAngle)
+                    }
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+                    .onTapGesture {
+                        let generator = UIImpactFeedbackGenerator(style: .medium)
+                        generator.prepare()
+                        generator.impactOccurred()
+                        camera.cycleLens()
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 12)
+                            .onChanged { value in
+                                if activeGauge != .lens { openGauge(.lens, pinned: false) }
+                                if !gaugeDragCaptured { beginGaugeDrag(.lens) }
+                                scrubGauge(.lens, translationHeight: value.translation.height)
+                            }
+                            .onEnded { value in endGaugeDrag(velocityY: value.velocity.height) }
+                    )
+                    .simultaneousGesture(
+                        LongPressGesture(minimumDuration: 0.3)
+                            .onEnded { _ in
+                                let generator = UIImpactFeedbackGenerator(style: .medium)
+                                generator.prepare()
+                                generator.impactOccurred()
+                                openGauge(.lens, pinned: true)
+                            }
+                    )
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityLabel("Zoom")
                 }
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-                .onTapGesture {
-                    let generator = UIImpactFeedbackGenerator(style: .medium)
-                    generator.prepare()
-                    generator.impactOccurred()
-                    camera.cycleLens()
-                }
-                .gesture(
-                    DragGesture(minimumDistance: 12)
-                        .onChanged { value in
-                            if activeGauge != .lens { openGauge(.lens, pinned: false) }
-                            if !gaugeDragCaptured { beginGaugeDrag(.lens) }
-                            scrubGauge(.lens, translationHeight: value.translation.height)
-                        }
-                        .onEnded { value in endGaugeDrag(velocityY: value.velocity.height) }
-                )
-                .simultaneousGesture(
-                    LongPressGesture(minimumDuration: 0.3)
-                        .onEnded { _ in
-                            let generator = UIImpactFeedbackGenerator(style: .medium)
-                            generator.prepare()
-                            generator.impactOccurred()
-                            openGauge(.lens, pinned: true)
-                        }
-                )
-                .accessibilityElement(children: .ignore)
-                .accessibilityAddTraits(.isButton)
-                .accessibilityLabel("Zoom")
         }
         .padding(.leading, 12)
         .frame(width: width, height: viewFinderHeight, alignment: .leading)

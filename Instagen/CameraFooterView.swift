@@ -109,6 +109,23 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
     // TODO: DELETE WHEN DONE - Debug toggle for testing IntelligenceGlow
     @AppStorage("settings.fakeProcessingGlow") private var fakeProcessingGlow: Bool = false
 
+    // Control layout schema (Jared, 2026-12-21; the
+    // picker lives in Settings below Debug view):
+    // Style 1 = the current layout, Style 2 = the focus
+    // and lens buttons move into this footer, flanking
+    // the shutter (focus above the swap button, lens
+    // above the roll thumbnail, both centred vertically
+    // on the shutter).
+    @AppStorage("settings.controlLayout") private var controlLayout: Int = 1
+
+    /// The footer lens button's label: the current zoom
+    /// factor, formatted like the tool stack's zoom
+    /// button (1.0x, 2.5x, 24x).
+    private var footerZoomLabel: String {
+        let z = camera.currentZoomLevel
+        return z >= 10 ? "\(Int(z.rounded()))x" : String(format: "%.1fx", z)
+    }
+
     private var isDeveloping: Bool {
         // TODO: DELETE WHEN DONE - If debug toggle is on, always show glow
         if fakeProcessingGlow { return true }
@@ -198,206 +215,231 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
                     Group {
                         ZStack {
                             if let thumb = rollThumbnail {
-                                Button(action: {
-                                    AppLogger.shared.log(.info, "Camera", "Roll thumbnail tapped")
-                                    let generator = UIImpactFeedbackGenerator(style: .medium)
-                                    generator.prepare()
-                                    generator.impactOccurred()
-                                    openRoll()
-                                }) {
-                                    ZStack {
-                                        Image(uiImage: thumb)
-                                            .resizable()
-                                            .scaledToFill()
-                                            .frame(width: 44, height: 44)
-                                            .clipShape(Circle())
-                                            .rotationEffect(rotationAngle)
+                                ZStack {
+                    Button(action: {
+                                        AppLogger.shared.log(.info, "Camera", "Roll thumbnail tapped")
+                                        let generator = UIImpactFeedbackGenerator(style: .medium)
+                                        generator.prepare()
+                                        generator.impactOccurred()
+                                        openRoll()
+                                    }) {
+                                        ZStack {
+                                            Image(uiImage: thumb)
+                                                .resizable()
+                                                .scaledToFill()
+                                                .frame(width: 44, height: 44)
+                                                .clipShape(Circle())
+                                                .rotationEffect(rotationAngle)
 
-                                        LiquidMetalStroke(
-                                            diameter: 48,
-                                            parameters: footerStrokeParams
-                                        )
-                                    }
-                                    .accessibilityLabel("Open Film Roll")
-                                }
-                                // Visual size remains 46x46 inside, but the tappable area is increased:
-                                .frame(width: 48, height: 48, alignment: .center)
-                                .contentShape(Rectangle())
-                                .frame(width: 56, height: 56, alignment: .center)
-                            } else {
-                                Button(action: {
-                                    AppLogger.shared.log(.info, "Camera", "Roll thumbnail tapped")
-                                    let generator = UIImpactFeedbackGenerator(style: .medium)
-                                    generator.prepare()
-                                    generator.impactOccurred()
-                                    openRoll()
-                                }) {
-                                    Circle()
-                                        .fill(Color.black.opacity(0.3))
-                                        .frame(width: 46, height: 46)
-                                        .overlay {
                                             LiquidMetalStroke(
                                                 diameter: 48,
                                                 parameters: footerStrokeParams
                                             )
                                         }
+                                        .accessibilityLabel("Open Film Roll")
+                                    }
+                                    // Visual size remains 46x46 inside, but the tappable area is increased:
+                                    .frame(width: 48, height: 48, alignment: .center)
+                                    .contentShape(Rectangle())
+                                    .frame(width: 56, height: 56, alignment: .center)
+                                } else {
+                                    Button(action: {
+                                        AppLogger.shared.log(.info, "Camera", "Roll thumbnail tapped")
+                                        let generator = UIImpactFeedbackGenerator(style: .medium)
+                                        generator.prepare()
+                                        generator.impactOccurred()
+                                        openRoll()
+                                    }) {
+                                        Circle()
+                                            .fill(Color.black.opacity(0.3))
+                                            .frame(width: 46, height: 46)
+                                            .overlay {
+                                                LiquidMetalStroke(
+                                                    diameter: 48,
+                                                    parameters: footerStrokeParams
+                                                )
+                                            }
+                                    }
+                                    .accessibilityLabel("Open Film Roll")
+                                    .frame(width: 56, height: 56, alignment: .center)
+                                    .contentShape(Rectangle())
                                 }
-                                .accessibilityLabel("Open Film Roll")
-                                .frame(width: 56, height: 56, alignment: .center)
-                                .contentShape(Rectangle())
-                            }
 
-                            if isDeveloping {
-                                TimelineView(.animation(minimumInterval: 0.1)) { timeline in
-                                    let phase = CGFloat(timeline.date.timeIntervalSinceReferenceDate
-                                        .truncatingRemainder(dividingBy: 5.0) / 5.0)
-                                    let t = (sin(phase * 2 * .pi - .pi / 2) + 1) / 2
-                                    let sparkle = 0.45 * t
+                                if isDeveloping {
+                                    TimelineView(.animation(minimumInterval: 0.1)) { timeline in
+                                        let phase = CGFloat(timeline.date.timeIntervalSinceReferenceDate
+                                            .truncatingRemainder(dividingBy: 5.0) / 5.0)
+                                        let t = (sin(phase * 2 * .pi - .pi / 2) + 1) / 2
+                                        let sparkle = 0.45 * t
 
-                                    Circle()
-                                        .intelligenceStroke(
-                                            strokeWidth: 1.0, blurRadius: 0.0, isInside: true,
-                                            segmentLength: 1.0, extraBlur: 30.0,
-                                            loopDuration: 2.03,
-                                            taperWidth: 0.5, glowIntensity: 5.0,
-                                            waveAmplitude: 0.0, waveSpeed: 0.0, waveFrequency: 1.0,
-                                            symmetricTaper: true, colorSpread: 0.11, coreBlur: 0.0,
-                                            glareIntensity: 0.47, glareSize: 0.47,
-                                            bloomTightness: 1.0, sparkleAmount: sparkle,
-                                            breathingMode: true, shimmerPoints: 2,
-                                            breathingSpeed: 2.0, breathingMin: 0.25, breathingMax: 1.0
-                                        )
-                                        .frame(width: 48, height: 48)
+                                        Circle()
+                                            .intelligenceStroke(
+                                                strokeWidth: 1.0, blurRadius: 0.0, isInside: true,
+                                                segmentLength: 1.0, extraBlur: 30.0,
+                                                loopDuration: 2.03,
+                                                taperWidth: 0.5, glowIntensity: 5.0,
+                                                waveAmplitude: 0.0, waveSpeed: 0.0, waveFrequency: 1.0,
+                                                symmetricTaper: true, colorSpread: 0.11, coreBlur: 0.0,
+                                                glareIntensity: 0.47, glareSize: 0.47,
+                                                bloomTightness: 1.0, sparkleAmount: sparkle,
+                                                breathingMode: true, shimmerPoints: 2,
+                                                breathingSpeed: 2.0, breathingMin: 0.25, breathingMax: 1.0
+                                            )
+                                            .frame(width: 48, height: 48)
+                                    }
+                                    .transition(.opacity)
+                                    .allowsHitTesting(false)
                                 }
-                                .transition(.opacity)
-                                .allowsHitTesting(false)
                             }
                         }
+                        .frame(width: 56, height: 56)
+                        .contentShape(Rectangle())
+                        .offset(x: shouldHideAccessoryButtons ? -80 : 0)
+                        .opacity(shouldHideAccessoryButtons ? 0 : 1)
+                        .allowsHitTesting(!shouldHideAccessoryButtons)
+                        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: shouldHideAccessoryButtons)
+
+                        Spacer(minLength: 12)
+                        Spacer()
+                        Spacer(minLength: 12)
+
+                        Button {
+                            let generator = UIImpactFeedbackGenerator(style: .medium)
+                            generator.prepare()
+                            generator.impactOccurred()
+                            swapFrontRearCamera()
+                        } label: {
+                            Group {
+                                if #available(iOS 18.0, *) {
+                                    GlassContainer(in: Circle(), level: .clear) {
+                                        Image(systemName: "arrow.2.circlepath")
+                                            .font(.system(size: 18, weight: .semibold))
+                                            .frame(width: 46, height: 46, alignment: .center)
+                                            .rotationEffect(rotationAngle)
+                                    }
+                                } else {
+                                    ZStack {
+                                        Circle().fill(.ultraThinMaterial)
+                                        Image(systemName: "arrow.2.circlepath")
+                                            .font(.system(size: 18, weight: .semibold))
+                                            .rotationEffect(rotationAngle)
+                                    }
+                                    .frame(width: 46, height: 46)
+                                }
+                            }
+                            .overlay {
+                                LiquidMetalStroke(
+                                    diameter: 48,
+                                    parameters: footerStrokeParams
+                                )
+                            }
+                        }
+                        .foregroundColor(.white)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Swap Camera")
+                        // Visual remains 46x46; tappable area increased to 56x56:
+                        .frame(width: 46, height: 46)
+                        .contentShape(Rectangle())
+                        .frame(width: 56, height: 56)
+                        .offset(x: shouldHideAccessoryButtons ? 80 : 0)
+                        .opacity(shouldHideAccessoryButtons ? 0 : 1)
+                        .allowsHitTesting(!shouldHideAccessoryButtons)
+                        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: shouldHideAccessoryButtons)
                     }
-                    .frame(width: 56, height: 56)
-                    .contentShape(Rectangle())
-                    .offset(x: shouldHideAccessoryButtons ? -80 : 0)
-                    .opacity(shouldHideAccessoryButtons ? 0 : 1)
-                    .allowsHitTesting(!shouldHideAccessoryButtons)
-                    .animation(.spring(response: 0.35, dampingFraction: 0.85), value: shouldHideAccessoryButtons)
+                    .padding(.horizontal, 24)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                }
+                .frame(height: bottomBarHeight)
+                .padding(.bottom, anchorPadding)
 
-                    Spacer(minLength: 12)
-                    Spacer()
-                    Spacer(minLength: 12)
-
-                    Button {
-                        let generator = UIImpactFeedbackGenerator(style: .medium)
-                        generator.prepare()
-                        generator.impactOccurred()
-                        swapFrontRearCamera()
-                    } label: {
-                        Group {
-                            if #available(iOS 18.0, *) {
-                                GlassContainer(in: Circle(), level: .clear) {
-                                    Image(systemName: "arrow.2.circlepath")
-                                        .font(.system(size: 18, weight: .semibold))
-                                        .frame(width: 46, height: 46, alignment: .center)
-                                        .rotationEffect(rotationAngle)
-                                }
-                            } else {
-                                ZStack {
-                                    Circle().fill(.ultraThinMaterial)
-                                    Image(systemName: "arrow.2.circlepath")
-                                        .font(.system(size: 18, weight: .semibold))
-                                        .rotationEffect(rotationAngle)
-                                }
-                                .frame(width: 46, height: 46)
-                            }
-                        }
-                        .overlay {
-                            LiquidMetalStroke(
-                                diameter: 48,
-                                parameters: footerStrokeParams
-                            )
-                        }
+                VStack(spacing: gapZoomToShutter) {
+                    Button(action: {
+                        // Intentionally empty. All touch logic is handled by simultaneousGesture below
+                        // to differentiate between tap (photo) and hold (video).
+                    }) {
+                        ShutterButton(
+                            isRecordingVideo: camera.isRecordingVideo,
+                            videoRecordingStartTime: camera.videoRecordingStartTime,
+                            maxVideoRecordingDuration: camera.maxVideoRecordingDuration,
+                            isCaptureCooldownActive: camera.isCaptureCooldownActive,
+                            angleDegrees: angleDegrees
+                        )
                     }
-                    .foregroundColor(.white)
+                    .accessibilityLabel("Shutter")
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Swap Camera")
-                    // Visual remains 46x46; tappable area increased to 56x56:
-                    .frame(width: 46, height: 46)
-                    .contentShape(Rectangle())
-                    .frame(width: 56, height: 56)
-                    .offset(x: shouldHideAccessoryButtons ? 80 : 0)
-                    .opacity(shouldHideAccessoryButtons ? 0 : 1)
-                    .allowsHitTesting(!shouldHideAccessoryButtons)
-                    .animation(.spring(response: 0.35, dampingFraction: 0.85), value: shouldHideAccessoryButtons)
-                }
-                .padding(.horizontal, 24)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-            }
-            .frame(height: bottomBarHeight)
-            .padding(.bottom, anchorPadding)
-
-            VStack(spacing: gapZoomToShutter) {
-                Button(action: {
-                    // Intentionally empty. All touch logic is handled by simultaneousGesture below
-                    // to differentiate between tap (photo) and hold (video).
-                }) {
-                    ShutterButton(
-                        isRecordingVideo: camera.isRecordingVideo,
-                        videoRecordingStartTime: camera.videoRecordingStartTime,
-                        maxVideoRecordingDuration: camera.maxVideoRecordingDuration,
-                        isCaptureCooldownActive: camera.isCaptureCooldownActive,
-                        angleDegrees: angleDegrees
-                    )
-                }
-                .accessibilityLabel("Shutter")
-                .buttonStyle(.plain)
-                .frame(width: 80, height: 80)
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { _ in
-                            // Don't start a new hold-to-record if already recording
-                            if longPressWorkItem == nil && !didStartVideoOnPress && !camera.isRecordingVideo {
-                                let item = DispatchWorkItem {
-                                    didStartVideoOnPress = true
-                                    AppLogger.shared.log(.info, "Camera", "Video recording started (long press)")
-                                    onStartVideo()
-                                    // Trigger haptic feedback when recording starts
-                                    let generator = UIImpactFeedbackGenerator(style: .heavy)
-                                    generator.prepare()
-                                    generator.impactOccurred()
+                    .frame(width: 80, height: 80)
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { _ in
+                                // Don't start a new hold-to-record if already recording
+                                if longPressWorkItem == nil && !didStartVideoOnPress && !camera.isRecordingVideo {
+                                    let item = DispatchWorkItem {
+                                        didStartVideoOnPress = true
+                                        AppLogger.shared.log(.info, "Camera", "Video recording started (long press)")
+                                        onStartVideo()
+                                        // Trigger haptic feedback when recording starts
+                                        let generator = UIImpactFeedbackGenerator(style: .heavy)
+                                        generator.prepare()
+                                        generator.impactOccurred()
+                                    }
+                                    longPressWorkItem = item
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: item)
                                 }
-                                longPressWorkItem = item
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: item)
                             }
-                        }
-                        .onEnded { _ in
-                            // Cancel pending long-press if it hasn't fired yet
-                            if let item = longPressWorkItem {
-                                item.cancel()
-                                longPressWorkItem = nil
-                            }
+                            .onEnded { _ in
+                                // Cancel pending long-press if it hasn't fired yet
+                                if let item = longPressWorkItem {
+                                    item.cancel()
+                                    longPressWorkItem = nil
+                                }
 
-                            if didStartVideoOnPress || camera.isRecordingVideo {
-                                // Stop video: either we started it on this press, or
-                                // recording is still active (e.g. previous release missed)
-                                AppLogger.shared.log(.info, "Camera", "Video recording stopped")
-                                onStopVideo()
-                                didStartVideoOnPress = false
-                            } else {
-                                // Quick tap -> take photo
-                                AppLogger.shared.log(.info, "Camera", "Shutter tapped (photo)")
-                                onShutter()
+                                if didStartVideoOnPress || camera.isRecordingVideo {
+                                    // Stop video: either we started it on this press, or
+                                    // recording is still active (e.g. previous release missed)
+                                    AppLogger.shared.log(.info, "Camera", "Video recording stopped")
+                                    onStopVideo()
+                                    didStartVideoOnPress = false
+                                } else {
+                                    // Quick tap -> take photo
+                                    AppLogger.shared.log(.info, "Camera", "Shutter tapped (photo)")
+                                    onShutter()
+                                }
                             }
+                    )
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear
+                                .preference(
+                                    key: ShutterFramePreferenceKey.self,
+                                    value: geo.frame(in: .named("CameraScreenSpace"))
+                                )
                         }
-                )
-                .background(
-                    GeometryReader { geo in
-                        Color.clear
-                            .preference(
-                                key: ShutterFramePreferenceKey.self,
-                                value: geo.frame(in: .named("CameraScreenSpace"))
-                            )
+                    )
+                    .allowsHitTesting(!camera.isCaptureCooldownActive)
+                    // Style 2 only: the focus and lens
+                    // buttons flank the shutter, centred
+                    // vertically on it - focus on the
+                    // right, directly above the swap
+                    // button in the row below; lens on
+                    // the left, directly above the roll
+                    // thumbnail. They hide while recording
+                    // (the shutter stays - it is the stop
+                    // control); the whole row already
+                    // fades out while the stock grid is
+                    // open.
+                    if controlLayout == 2 {
+                        HStack {
+                            footerLensButton
+                            Spacer()
+                            footerFocusButton
+                        }
+                        .padding(.horizontal, 24)
+                        .frame(maxWidth: .infinity)
+                        .opacity(camera.isRecordingVideo ? 0 : 1)
+                        .allowsHitTesting(!camera.isRecordingVideo)
+                        .animation(.easeInOut(duration: 0.2), value: camera.isRecordingVideo)
                     }
-                )
-                .allowsHitTesting(!camera.isCaptureCooldownActive)
+                }
             }
             .padding(.bottom, buttonsBottomPadding)
             // The zoom + shutter row steps aside while the film
@@ -447,6 +489,112 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
 
     private func swapFrontRearCamera() {
         camera.switchCamera()
+    }
+
+    /// Style 2 lens button (footer, left of the shutter,
+    /// above the roll thumbnail): the live zoom factor in
+    /// the footer's glass-and-metal chrome, matching the
+    /// swap button. Tap cycles the lenses - the same
+    /// action the tool stack's zoom button performs under
+    /// Style 1. (The lens gauge menu stays with the
+    /// stack for now; Style 2's own lens menu is a later
+    /// step, like the radial focus menu.)
+    @ViewBuilder
+    private var footerLensButton: some View {
+        Button {
+            let generator = UIImpactFeedbackGenerator(style: .medium)
+            generator.prepare()
+            generator.impactOccurred()
+            camera.cycleLens()
+        } label: {
+            Group {
+                if #available(iOS 18.0, *) {
+                    GlassContainer(in: Circle(), level: .clear) {
+                        Text(footerZoomLabel)
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 46, height: 46, alignment: .center)
+                            .rotationEffect(rotationAngle)
+                            .animation(.easeInOut, value: rotationAngle)
+                    }
+                } else {
+                    ZStack {
+                        Circle().fill(.ultraThinMaterial)
+                        Text(footerZoomLabel)
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.white)
+                            .rotationEffect(rotationAngle)
+                            .animation(.easeInOut, value: rotationAngle)
+                    }
+                    .frame(width: 46, height: 46)
+                }
+            }
+            .overlay {
+                LiquidMetalStroke(
+                    diameter: 48,
+                    parameters: footerStrokeParams
+                )
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Zoom")
+        .frame(width: 46, height: 46)
+        .contentShape(Rectangle())
+        .frame(width: 56, height: 56)
+    }
+
+    /// Style 2 focus button (footer, right of the
+    /// shutter, above the swap button): there is no
+    /// focus icon, so the button is text - "AF" in
+    /// white while autofocus is on; tapping switches
+    /// to manual, shown as "M" in the selected yellow
+    /// (Jared, 2026-12-21). The radial focus menu that
+    /// will adjust the manual position is the next
+    /// step; this button only flips the mode, through
+    /// the same setManualFocusEnabled the focus gauge's
+    /// Auto step uses, so the two layouts never disagree
+    /// about the state.
+    @ViewBuilder
+    private var footerFocusButton: some View {
+        Button {
+            let generator = UIImpactFeedbackGenerator(style: .medium)
+            generator.prepare()
+            generator.impactOccurred()
+            camera.setManualFocusEnabled(!camera.manualFocusEnabled)
+        } label: {
+            Group {
+                if #available(iOS 18.0, *) {
+                    GlassContainer(in: Circle(), level: .clear) {
+                        Text(camera.manualFocusEnabled ? "M" : "AF")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(camera.manualFocusEnabled ? Color.yellow : Color.white)
+                            .frame(width: 46, height: 46, alignment: .center)
+                            .rotationEffect(rotationAngle)
+                            .animation(.easeInOut, value: rotationAngle)
+                    }
+                } else {
+                    ZStack {
+                        Circle().fill(.ultraThinMaterial)
+                        Text(camera.manualFocusEnabled ? "M" : "AF")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(camera.manualFocusEnabled ? Color.yellow : Color.white)
+                            .rotationEffect(rotationAngle)
+                            .animation(.easeInOut, value: rotationAngle)
+                    }
+                    .frame(width: 46, height: 46)
+                }
+            }
+            .overlay {
+                LiquidMetalStroke(
+                    diameter: 48,
+                    parameters: footerStrokeParams)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(camera.manualFocusEnabled ? "Manual focus" : "Autofocus")
+        .frame(width: 46, height: 46)
+        .contentShape(Rectangle())
+        .frame(width: 56, height: 56)
     }
 }
 

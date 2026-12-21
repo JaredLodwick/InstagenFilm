@@ -89,6 +89,14 @@ struct SettingsSheetView: View {
     // Debug toggle (no-op beyond showing debug overlays)
     @AppStorage("settings.debugView") private var debugView: Bool = false
 
+    // Control layout schema (Jared, 2026-12-21): Style 1
+    // is the current layout - every manual control on the
+    // viewfinder's side tool stack, focus and lens included.
+    // Style 2 moves the focus and lens buttons into the
+    // camera footer, flanking the shutter. Read by the
+    // camera screen and the footer under the same key.
+    @AppStorage("settings.controlLayout") private var controlLayout: Int = 1
+
     // Debug toggle for testing the IntelligenceGlow animation (read by the camera footer)
     @AppStorage("settings.fakeProcessingGlow") private var fakeProcessingGlow: Bool = false
 
@@ -150,6 +158,24 @@ struct SettingsSheetView: View {
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 11)
                                 .debugBorder()
+                            Divider().padding(.leading, 16)
+                            // Control layout schema picker,
+                            // directly below Debug view (Jared,
+                            // 2026-12-21).
+                            HStack {
+                                Text("Control layout")
+                                Spacer()
+                                Picker("Control layout", selection: $controlLayout) {
+                                    Text("Style 1").tag(1)
+                                    Text("Style 2").tag(2)
+                                }
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
+                                .frame(width: 170)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 11)
+                            .debugBorder()
                             Divider().padding(.leading, 16)
                             Toggle("Fake processing glow", isOn: $fakeProcessingGlow)
                                 .padding(.horizontal, 16)
