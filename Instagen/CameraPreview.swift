@@ -566,6 +566,13 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // release velocity from the finger's actual last
     // motion rather than the gesture's report.
     @State private var gaugeScrubSamples: [(time: TimeInterval, value: Double)] = []
+    // The discrete streams' throw (lens, grid): the
+    // same coast shape as the rulers', driven on
+    // gaugeDiscretePosition, with stiffer friction.
+    @State private var gaugeDiscreteMomentumTimer: Timer? = nil
+    @State private var gaugeDiscreteVelocity: Double = 0
+    @State private var gaugeDiscreteLastTick = Date()
+    @State private var gaugeDiscreteSamples: [(time: TimeInterval, value: Double)] = []
     @State private var gaugeMomentumToken = UUID()
     // Non-nil while an animated mode switch is travelling
     // (the stream springing between the minimum detent
@@ -1432,6 +1439,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         gaugeDiscreteSettleToken = UUID()
         let token = gaugeCloseToken
         stopGaugeMomentum()
+        stopDiscreteMomentum()
         gaugeMomentumValue = nil
         gaugeMomentumToken = UUID()
         gaugeSwitchToAuto = nil
@@ -1468,6 +1476,10 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         gaugeDiscreteSettleToken = UUID()
         if kind == .grid { gaugeDiscretePosition = Double(captureGrid) }
         else if kind == .lens { gaugeDiscretePosition = Double(gaugeLensSelection) }
+        stopDiscreteMomentum()
+        if kind == .grid || kind == .lens, let seeded = gaugeDiscretePosition {
+            gaugeDiscreteSamples = [(time: Date().timeIntervalSinceReferenceDate, value: seeded)]
+        }
         gaugeDragStartValue = gaugeValue(kind)
         gaugeScrubSamples = [(time: Date().timeIntervalSinceReferenceDate, value: gaugeDragStartValue)]
         gaugeDragStartAuto = gaugeIsAuto(kind)
@@ -1482,17 +1494,13 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         gaugeDragCaptured = false
         gaugeScrubValue = nil
         // Discrete pickers: the release hands the stream
-        // to physics like the ruler gauges - the flick's
-        // projection (exponential decay, k = 3/s, in
-        // steps) picks the landing option, the selection
-        // follows it, and the stream springs so the
-        // option rests centred.
-        if let kind = activeGauge, kind == .grid || kind == .lens, let position = gaugeDiscretePosition {
-            let count = kind == .grid ? 3 : max(camera.lensOptionCount, 1)
-            let projected = position + Double(velocityY / gaugeDiscretePitch) / 3
-            let target = min(count - 1, max(0, Int(projected.rounded())))
-            applyDiscreteSelection(kind, target)
-            settleDiscreteStream(to: target)
+        // to its own coast, like the ruler gauges - it
+        // throws THROUGH the options, the selection
+        // following live, with more friction than the
+        // sliders so it does not fly as freely (Jared,
+        // 2026-12-21).
+        if let kind = activeGauge, kind == .grid || kind == .lens, gaugeDiscretePosition != nil {
+            startDiscreteMomentum(velocity: Double(velocityY / gaugeDiscretePitch))
         }
         // Release is an interaction: the gauge lingers
         // for the idle window, then auto-closes.
@@ -1539,6 +1547,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// position springs to it and then clears, so at
     /// rest the stream sits exactly on the selection.
     private func settleDiscreteStream(to target: Int) {
+        stopDiscreteMomentum()
         let token = UUID()
         gaugeDiscreteSettleToken = token
         withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
@@ -1585,6 +1594,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         guard count > 0 else { return }
         let position = discreteScrubPosition(start: gaugeDragStartLens, count: count, translationHeight: -translationWidth)
         gaugeDiscretePosition = position
+        recordDiscreteSample(position)
         applyDiscreteSelection(.lens, min(count - 1, max(0, Int(position.rounded()))))
     }
 
@@ -1596,14 +1606,12 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     private func endHorizontalLensDrag(velocityX: CGFloat) {
         gaugeDragCaptured = false
         gaugeScrubValue = nil
-        if let position = gaugeDiscretePosition {
-            let count = max(camera.lensOptionCount, 1)
-            // Ascending row: the flick projects in the
-            // flipped direction, like the scrub.
-            let projected = position - Double(velocityX / gaugeDiscretePitch) / 3
-            let target = min(count - 1, max(0, Int(projected.rounded())))
-            applyDiscreteSelection(.lens, target)
-            settleDiscreteStream(to: target)
+        if gaugeDiscretePosition != nil {
+            // Ascending row: the position samples live
+            // in index space (the scrub negates the
+            // translation), so the flick's X velocity
+            // converts with the same flip as the scrub.
+            startDiscreteMomentum(velocity: -Double(velocityX / gaugeDiscretePitch))
         }
         scheduleGaugeAutoClose()
     }
@@ -1723,8 +1731,9 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// as stopping dead). The coast is integrated per
     /// tick by tickGaugeMomentum: the value keeps the
     /// release velocity, decays exponentially
-    /// (k = 2.4/s), bounces once, softly, off an end it
-    /// reaches hot, and settles exactly on a detent.
+    /// (k = 2.4/s), eases to a stop on an end it reaches
+    /// (never bouncing back), and settles exactly on a
+    /// detent.
     /// The release velocity is measured from the drag's
     /// own last samples, not the gesture's report: a
     /// pause before lift-off must read as ~zero (the
@@ -1787,10 +1796,14 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         var value = current + velocity * dt
         velocity *= exp(-2.4 * dt)
         if value <= range.lowerBound || value >= range.upperBound {
+            // No bounce-back (Jared, 2026-12-21): the
+            // throw dies at the end it reached - the
+            // value clamps there, the velocity zeroes,
+            // and the settle below lands it on the end
+            // detent, so it eases onto the stop and
+            // rests instead of rebounding.
             value = min(range.upperBound, max(range.lowerBound, value))
-            // One soft bounce off the end if the throw
-            // arrived hot; otherwise settle on it.
-            velocity = abs(velocity) > perNotch * 8 ? -velocity * 0.3 : 0
+            velocity = 0
         }
         gaugeMomentumVelocity = velocity
         if velocity == 0 || abs(velocity) < perNotch * 2 {
@@ -1819,6 +1832,91 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         gaugeMomentumTimer = nil
         gaugeMomentumKind = nil
         gaugeMomentumVelocity = 0
+    }
+
+    private func discreteCount(_ kind: GaugeKind) -> Int {
+        kind == .grid ? 3 : max(camera.lensOptionCount, 1)
+    }
+
+    private func recordDiscreteSample(_ position: Double) {
+        let now = Date().timeIntervalSinceReferenceDate
+        gaugeDiscreteSamples.append((time: now, value: position))
+        gaugeDiscreteSamples = gaugeDiscreteSamples.filter { now - $0.time <= 0.2 }
+    }
+
+    /// Throw physics for the discrete streams (Jared,
+    /// 2026-12-21): the lens picker (and the grid's
+    /// stream, same component) coasts through its
+    /// options on a throw instead of springing to a
+    /// projected one - the selection follows live as
+    /// each option crosses the centre, exactly as in a
+    /// scrub. MORE friction than the ruler gauges on
+    /// purpose: decay k = 5/s against the rulers' 2.4/s,
+    /// so it does not fly as freely past the options.
+    /// The ends stop it dead (no bounce, like the
+    /// rulers now), and the rest is the usual spring
+    /// settle onto the nearest option. Release velocity
+    /// is measured from the drag's samples, like the
+    /// rulers; the gesture's report is the fallback.
+    private func startDiscreteMomentum(velocity: Double) {
+        guard let kind = activeGauge, kind == .grid || kind == .lens,
+              let position = gaugeDiscretePosition else { return }
+        var v = velocity
+        let now = Date().timeIntervalSinceReferenceDate
+        let window = gaugeDiscreteSamples.filter { now - $0.time <= 0.12 }
+        if let first = window.first, let last = window.last, last.time > first.time {
+            v = (last.value - first.value) / (last.time - first.time)
+        }
+        let count = discreteCount(kind)
+        guard v.isFinite, abs(v) / 5.0 > 0.35 else {
+            let target = min(count - 1, max(0, Int(position.rounded())))
+            applyDiscreteSelection(kind, target)
+            settleDiscreteStream(to: target)
+            return
+        }
+        stopDiscreteMomentum()
+        gaugeDiscreteVelocity = v
+        gaugeDiscreteLastTick = Date()
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { _ in
+            tickDiscreteMomentum()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        gaugeDiscreteMomentumTimer = timer
+    }
+
+    private func tickDiscreteMomentum() {
+        guard let kind = activeGauge, kind == .grid || kind == .lens,
+              let position = gaugeDiscretePosition else {
+            stopDiscreteMomentum()
+            return
+        }
+        let now = Date()
+        let dt = min(0.05, now.timeIntervalSince(gaugeDiscreteLastTick))
+        gaugeDiscreteLastTick = now
+        guard dt > 0 else { return }
+        let count = discreteCount(kind)
+        var v = gaugeDiscreteVelocity
+        var next = position + v * dt
+        v *= exp(-5.0 * dt)
+        if next <= 0 || next >= Double(count - 1) {
+            next = min(Double(count - 1), max(0, next))
+            v = 0
+        }
+        gaugeDiscreteVelocity = v
+        gaugeDiscretePosition = next
+        applyDiscreteSelection(kind, min(count - 1, max(0, Int(next.rounded()))))
+        if v == 0 || abs(v) < 0.8 {
+            stopDiscreteMomentum()
+            let target = min(count - 1, max(0, Int(next.rounded())))
+            applyDiscreteSelection(kind, target)
+            settleDiscreteStream(to: target)
+        }
+    }
+
+    private func stopDiscreteMomentum() {
+        gaugeDiscreteMomentumTimer?.invalidate()
+        gaugeDiscreteMomentumTimer = nil
+        gaugeDiscreteVelocity = 0
     }
 
     /// While momentum runs, the camera follows it clamped
@@ -1853,6 +1951,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         if kind == .grid {
             let position = discreteScrubPosition(start: gaugeDragStartGrid, count: 3, translationHeight: translationHeight)
             gaugeDiscretePosition = position
+            recordDiscreteSample(position)
             applyDiscreteSelection(.grid, min(2, max(0, Int(position.rounded()))))
             return
         }
@@ -1866,6 +1965,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             guard count > 0 else { return }
             let position = discreteScrubPosition(start: gaugeDragStartLens, count: count, translationHeight: translationHeight)
             gaugeDiscretePosition = position
+            recordDiscreteSample(position)
             applyDiscreteSelection(.lens, min(count - 1, max(0, Int(position.rounded()))))
             return
         }
