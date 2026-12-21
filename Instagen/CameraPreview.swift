@@ -1153,17 +1153,19 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// it first. A drag still in flight at the deadline
     /// re-arms instead of closing mid-gesture.
     private func scheduleGaugeAutoClose() {
-        // A pinned gauge stays until it is dismissed - the
-        // idle auto-close is only the unpinned linger after
-        // a scrub. (Jared, 2026-12-20: the lens menu kept
-        // turning itself off after a pick; the deadline was
-        // firing under the pinned menu because picking was
-        // the last re-arm and two idle seconds followed it.)
-        if gaugePinned { return }
+        // Every open gauge idle-closes two seconds after
+        // its last interaction, pinned or not: a scrub tick,
+        // a release and a pinned pick all re-arm. (A round
+        // on 2026-12-20 exempted pinned gauges entirely;
+        // that wedged menus open after a hold-then-scrub,
+        // because the hold had pinned them - reverted the
+        // same evening. The mid-interaction disappearances
+        // Jared reported were the camera-switch teardown,
+        // fixed separately.)
         let token = UUID()
         gaugeCloseToken = token
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-            guard gaugeCloseToken == token, activeGauge != nil, !gaugePinned else { return }
+            guard gaugeCloseToken == token, activeGauge != nil else { return }
             // A captured drag defers the close only while
             // it is actually moving - a drag whose end was
             // swallowed leaves the flag set, and deferring
@@ -1785,8 +1787,9 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             .animation(.spring(response: 0.25, dampingFraction: 0.8), value: gaugeLensSelection)
             .onTapGesture {
                 if gaugePinned {
-                    // Select; a pinned menu stays until it
-                    // is dismissed.
+                    // Select and let it show - the idle
+                    // auto-close takes the gauge two
+                    // seconds after the tap.
                     gaugeLensSelection = index
                     camera.selectLens(at: index)
                     gaugeFeedback.selectionChanged()
