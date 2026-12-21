@@ -96,6 +96,25 @@ struct FilmRollView: View {
         return store.shots.filter { $0.stockID == stockFilter }
     }
 
+    /// One filter-menu row's label, stretched across the
+    /// whole cell: a bare Text or Label in a Menu button
+    /// hit-tests only its own glyph box, so most taps on
+    /// the row showed the glow and missed (Jared,
+    /// 2026-12-20). The full-width frame and the explicit
+    /// content shape make the entire row tappable.
+    @ViewBuilder
+    private func filterRowLabel(_ title: String, checked: Bool) -> some View {
+        Group {
+            if checked {
+                Label(title, systemImage: "checkmark")
+            } else {
+                Text(title)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
     /// Stocks actually on the roll, in the order their
     /// newest shots appear.
     private var presentStocks: [FilmStockID] {
@@ -211,21 +230,13 @@ struct FilmRollView: View {
                         Button {
                             stockFilter = nil
                         } label: {
-                            if stockFilter == nil {
-                                Label("All stocks", systemImage: "checkmark")
-                            } else {
-                                Text("All stocks")
-                            }
+                            filterRowLabel("All stocks", checked: stockFilter == nil)
                         }
                         ForEach(presentStocks, id: \.self) { stock in
                             Button {
                                 stockFilter = stock
                             } label: {
-                                if stockFilter == stock {
-                                    Label(stock.displayName, systemImage: "checkmark")
-                                } else {
-                                    Text(stock.displayName)
-                                }
+                                filterRowLabel(stock.displayName, checked: stockFilter == stock)
                             }
                         }
                     } label: {
