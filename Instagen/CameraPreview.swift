@@ -1750,6 +1750,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             }
     }
 
+    @ViewBuilder
     private func gaugeContents(kind: GaugeKind, width: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat) -> some View {
         let centerY = viewFinderTop + viewFinderHeight / 2
         if kind == .grid {
