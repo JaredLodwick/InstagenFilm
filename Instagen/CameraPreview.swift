@@ -967,7 +967,12 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             }
         }
         .onChange(of: activeGauge) { _, kind in
-            if kind != nil {
+            // Style 2's lens gauge lives in the horizontal
+            // bar, not the notch: opening it must not grow
+            // the left-edge notch (an empty black bulge
+            // otherwise - Jared's screenshot, 2026-12-21).
+            let notchGaugeOpen = kind != nil && !(kind == .lens && controlLayout == 2)
+            if notchGaugeOpen {
                 // Open: depth first, width spreads slightly
                 // after - the zoom notch's choreography.
                 isGaugeNotchDepthExpanded = true
@@ -978,17 +983,17 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     // close/reopen cycles used to leave the
                     // spline collapsed under open contents
                     // (Jared, 2026-12-20).
-                    if activeGauge != nil { isGaugeNotchWidthExpanded = true }
+                    if notchGaugeOpen && activeGauge == kind { isGaugeNotchWidthExpanded = true }
                 }
             } else {
                 // Close: depth, then width - nearly
                 // immediate now, because closeGauge already
                 // faded the contents out before this fired.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
-                    if activeGauge == nil { isGaugeNotchDepthExpanded = false }
+                    if !notchGaugeOpen { isGaugeNotchDepthExpanded = false }
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                    if activeGauge == nil { isGaugeNotchWidthExpanded = false }
+                    if !notchGaugeOpen { isGaugeNotchWidthExpanded = false }
                 }
             }
         }
@@ -2286,9 +2291,15 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     private func horizontalLensBar(width: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat) -> some View {
         let position = discreteDisplayPosition(.lens)
         let centerY = viewFinderTop + viewFinderHeight - 34
+        // The track hugs the stream: one pitch per gap
+        // between options plus a cell's worth of breathing
+        // room at each end (the first build's fixed
+        // 310x64 slab dwarfed three small labels -
+        // Jared's screenshot, 2026-12-21).
+        let trackWidth = CGFloat(max(lensOptions.count - 1, 0)) * gaugeDiscretePitch + 160
         ZStack {
             GlassContainer(in: Capsule(), level: .clear) {
-                Color.clear.frame(width: 310, height: 64)
+                Color.clear.frame(width: trackWidth, height: 54)
             }
             .position(x: width / 2, y: centerY)
 
