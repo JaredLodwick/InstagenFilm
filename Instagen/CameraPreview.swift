@@ -24,6 +24,7 @@ struct CameraPreview: UIViewRepresentable {
     var viewFinderRect: CGRect = .zero
     var horizontalSwipesEnabled: Bool = true
     var onSwipeUp: (() -> Void)? = nil
+    var onSwipeDown: (() -> Void)? = nil
     var onTap: (() -> Void)? = nil
     /// Tap-to-focus: receives the point in device coordinates
     /// (converted exactly by the preview layer) and in view
@@ -91,7 +92,7 @@ struct CameraPreview: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onSwipeUp: onSwipeUp, onTap: onTap,
+        Coordinator(onSwipeUp: onSwipeUp, onSwipeDown: onSwipeDown, onTap: onTap,
                     onFocusTap: onFocusTap, onLockTap: onLockTap)
     }
 
@@ -102,16 +103,18 @@ struct CameraPreview: UIViewRepresentable {
         private let minSwipeInterval: TimeInterval = 0.30 // 300 ms
 
         private let onSwipeUp: (() -> Void)?
+        private let onSwipeDown: (() -> Void)?
         private let onTap: (() -> Void)?
         private let onFocusTap: ((CGPoint, CGPoint) -> Void)?
         private let onLockTap: ((CGPoint, CGPoint) -> Void)?
         var viewFinderRect: CGRect = .zero
         var horizontalSwipesEnabled: Bool = true
 
-        init(onSwipeUp: (() -> Void)?, onTap: (() -> Void)?,
+        init(onSwipeUp: (() -> Void)?, onSwipeDown: (() -> Void)?, onTap: (() -> Void)?,
              onFocusTap: ((CGPoint, CGPoint) -> Void)?,
              onLockTap: ((CGPoint, CGPoint) -> Void)?) {
             self.onSwipeUp = onSwipeUp
+            self.onSwipeDown = onSwipeDown
             self.onTap = onTap
             self.onFocusTap = onFocusTap
             self.onLockTap = onLockTap
@@ -149,10 +152,9 @@ struct CameraPreview: UIViewRepresentable {
                 // Swipe up on the camera view -> open gallery
                 onSwipeUp?()
             case .down:
-                // Log swipe down (no action yet)
-                AppLogger.shared.log(.debug, "Camera", "User swiped screen down (no action)")
-                // No-op for now
-                break
+                // Swipe down on the camera view -> open settings
+                AppLogger.shared.log(.info, "Camera", "User swiped screen down (open settings)")
+                onSwipeDown?()
             default:
                 break
             }
@@ -316,6 +318,15 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// brings it back down. One sheet, two pages.
     @State private var rollPresented = false
     @State private var rollOffset: CGFloat = 0
+    /// The settings page is the roll's mirror image: it
+    /// parks one screen ABOVE (settingsOffset counts from
+    /// a full screen height down to 0 as it opens) while
+    /// the camera page rides down by the same amount, so
+    /// the two slide together like one sheet - the
+    /// opposite of the swipe-up gallery (Jared,
+    /// 2026-12-20).
+    @State private var settingsPresented = false
+    @State private var settingsOffset: CGFloat = 0
     @State private var rollScreenHeight: CGFloat = UIScreen.main.bounds.height
 
     /// The tap-to-focus reticle, in the viewfinder stack's
@@ -431,9 +442,9 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     @Environment(\.scenePhase) private var scenePhase
 
     // Settings sheet presentation
-    @State private var showSettingsSheet: Bool = false
+
     /// 0 = sheet fully presented (camera hidden), 1 = sheet dismissed (camera visible)
-    @State private var settingsDismissProgress: CGFloat = 0
+
 
     // NEW: Recording timer state
     @State private var recordingStartTime: Date?
@@ -537,6 +548,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     generator.impactOccurred()
                 }
                 openRoll()
+            }, onSwipeDown: {
+                if !rollPresented && !settingsPresented { openSettings() }
             }, onTap: {
                 // A viewfinder tap dismisses an open gauge -
                 // pinned ones by design, and any other open
@@ -652,7 +665,6 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             // A camera switch resets the device to auto
             // everything; the manual state follows it.
             camera.resetManualControls()
-            AppLogger.shared.log(.info, "Gauge", "activeCameraID teardown, gauge=\(String(describing: activeGauge))")
             // The lens menu causes back-to-back camera
             // switches itself (the legacy path picks lenses
             // by switching inputs) - it must survive its own
@@ -676,8 +688,11 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             // running underneath (2026-12-17).
             if isOpen { camera.stopSession() }
         }
-        .onChangeCompat(of: showSettingsSheet) { _ in
+        .onChangeCompat(of: settingsPresented) { isOpen in
             updatePreviewPause()
+            // A full page, like the roll: the session stops
+            // while it is up.
+            if isOpen { camera.stopSession() }
         }
         .onChangeCompat(of: scenePhase) { _ in
             updatePreviewPause()
@@ -688,7 +703,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// settings sheet) or the app leaves the foreground - the
     /// sources are OR-ed so one closing never unpauses another.
     private func updatePreviewPause() {
-        previewController.setPaused(rollPresented || showSettingsSheet || scenePhase != .active)
+        previewController.setPaused(rollPresented || settingsPresented || scenePhase != .active)
     }
 
     /// Open the coupled sheet: mount the roll one screen
@@ -713,6 +728,30 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         } completion: {
             guard rollOffset >= rollScreenHeight - 1 else { return }
             rollPresented = false
+            camera.startSession()
+        }
+    }
+
+    /// Open the settings page, the mirror of openRoll:
+    /// mount it one screen above, then slide the pair
+    /// down together - the camera page exits at the
+    /// bottom as the settings page lands.
+    private func openSettings() {
+        settingsOffset = rollScreenHeight
+        settingsPresented = true
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.92)) {
+            settingsOffset = 0
+        }
+    }
+
+    /// Close the settings page: slide the pair back up,
+    /// then unmount it and restart the session.
+    private func closeSettings() {
+        withAnimation(.easeInOut(duration: 0.3)) {
+            settingsOffset = rollScreenHeight
+        } completion: {
+            guard settingsOffset >= rollScreenHeight - 1 else { return }
+            settingsPresented = false
             camera.startSession()
         }
     }
@@ -1137,7 +1176,6 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // MARK: - Gauge plumbing
 
     private func openGauge(_ kind: GaugeKind, pinned: Bool) {
-        AppLogger.shared.log(.info, "Gauge", "open \(kind) pinned=\(pinned)")
         if kind == .lens { gaugeLensSelection = camera.currentLensIndex }
         lastGaugeKind = kind
         gaugePinned = pinned
@@ -1172,11 +1210,9 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             // on it forever wedged the menu open (Jared,
             // 2026-12-20, landing on 5x after a long scrub).
             if gaugeDragCaptured && Date().timeIntervalSince(gaugeLastDragActivity) < 4 {
-                AppLogger.shared.log(.info, "Gauge", "deadline deferred (live drag)")
                 scheduleGaugeAutoClose()
                 return
             }
-            AppLogger.shared.log(.info, "Gauge", "deadline closing kind=\(String(describing: activeGauge)) captured=\(gaugeDragCaptured)")
             closeGauge()
         }
     }
@@ -1210,7 +1246,6 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     }
 
     private func closeGauge() {
-        AppLogger.shared.log(.info, "Gauge", "closeGauge kind=\(String(describing: activeGauge)) pinned=\(gaugePinned) captured=\(gaugeDragCaptured)")
         gaugeCloseToken = UUID()
         let token = gaugeCloseToken
         gaugeMomentumValue = nil
@@ -2034,32 +2069,38 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
 
                 Spacer()
 
-                // Settings button - using GlassCircleButton for native liquid glass
-                GlassCircleButton(size: 44) {
-                    let generator = UIImpactFeedbackGenerator(style: .medium)
-                    generator.prepare()
-                    generator.impactOccurred()
-                    settingsDismissProgress = 0
-                    showSettingsSheet = true
-                    camera.stopSession()
+                // Layers button - the visual-layers menu
+                // (focus peaking, depth map). The layers
+                // themselves land next round; the entries
+                // are present but disabled until then.
+                // Settings moved to the swipe-down page
+                // (2026-12-20).
+                Menu {
+                    Button {
+                    } label: {
+                        Label("Focus Peaking", systemImage: "scope")
+                    }
+                    .disabled(true)
+                    Button {
+                    } label: {
+                        Label("Depth Map", systemImage: "cube.transparent")
+                    }
+                    .disabled(true)
                 } label: {
-                    Image(systemName: "gearshape")
-                        .symbolRenderingMode(.hierarchical)
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .rotationEffect(rotationAngle)
-                        .animation(.easeInOut, value: rotationAngle)
+                    GlassContainer(in: Circle(), level: .clear) {
+                        Image(systemName: "square.stack.3d.up")
+                            .symbolRenderingMode(.hierarchical)
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .rotationEffect(rotationAngle)
+                            .frame(width: 44, height: 44)
+                    }
+                    .frame(width: 44, height: 44)
                 }
                 .opacity(camera.isRecordingVideo ? 0 : 1)
                 .disabled(camera.isRecordingVideo)
                 .animation(.easeInOut(duration: 0.2), value: camera.isRecordingVideo)
-                .sheet(isPresented: $showSettingsSheet, onDismiss: {
-                    // The fork's only screen is the camera, so "ready"
-                    // always means "start the session".
-                    NotificationCenter.default.post(name: .cameraSessionReady, object: nil)
-                }) {
-                    SettingsSheetView(dismissProgress: $settingsDismissProgress)
-                }
+                .accessibilityLabel("Layers")
             }
             .padding(.horizontal, 16)
             .frame(height: headerHeight, alignment: .top)
@@ -2273,10 +2314,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             }
 
             previewView(width: width, viewFinderTop: viewFinderTop, viewFinderHeight: viewFinderHeight, baseViewFinderHeight: baseViewFinderHeight, slideUpDistance: slideUpDistance)
-                // Blur/opacity bound to settings sheet drag progress
-                .blur(radius: showSettingsSheet ? 40 * (1 - settingsDismissProgress) : 0)
-                .opacity(screenshotBackgroundFilename.isEmpty ? (showSettingsSheet ? Double(settingsDismissProgress) : 1.0) : 0)
-                .animation(.easeInOut(duration: 0.5), value: showSettingsSheet)
+                .opacity(screenshotBackgroundFilename.isEmpty ? 1.0 : 0)
 
             // Screenshot background image/video — fits within the viewfinder cutout
             if !screenshotBackgroundFilename.isEmpty,
@@ -2286,9 +2324,6 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                         .frame(width: width, height: viewFinderHeight)
                         .clipped()
                         .position(x: width / 2, y: viewFinderTop + viewFinderHeight / 2)
-                        .blur(radius: showSettingsSheet ? 40 * (1 - settingsDismissProgress) : 0)
-                        .opacity(showSettingsSheet ? Double(settingsDismissProgress) : 1.0)
-                        .animation(.easeInOut(duration: 0.5), value: showSettingsSheet)
                         .allowsHitTesting(false)
                         .zIndex(0.05)
                 } else if let data = try? Data(contentsOf: url),
@@ -2299,9 +2334,6 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                         .frame(width: width, height: viewFinderHeight, alignment: .top)
                         .clipped()
                         .position(x: width / 2, y: viewFinderTop + viewFinderHeight / 2)
-                        .blur(radius: showSettingsSheet ? 40 * (1 - settingsDismissProgress) : 0)
-                        .opacity(showSettingsSheet ? Double(settingsDismissProgress) : 1.0)
-                        .animation(.easeInOut(duration: 0.5), value: showSettingsSheet)
                         .allowsHitTesting(false)
                         .zIndex(0.05)
                 }
@@ -2359,7 +2391,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             // motion updates (Jared, 2026-12-19). Removing it
             // also releases the motion service (its
             // onDisappear), so it costs nothing while hidden.
-            if !rollPresented && !showSettingsSheet {
+            if !rollPresented && !settingsPresented {
                 LevelGaugeView(rotationAngle: rotationAngle)
                     .position(x: width / 2, y: viewFinderTop + viewFinderHeight / 2)
                     .offset(y: -styleMenuProgress * slideUpDistance)
@@ -2473,11 +2505,19 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
 
             ZStack {
                 cameraContent(width: width, height: height, safeAreaTop: safeTop, bottomSafeInset: bottomSafe)
-                    .offset(y: rollPresented ? rollOffset - rollScreenHeight : 0)
+                    .offset(y: (rollPresented ? rollOffset - rollScreenHeight : 0)
+                        + (settingsPresented ? rollScreenHeight - settingsOffset : 0))
 
                 if rollPresented {
                     FilmRollView(pullOffset: $rollOffset, requestClose: closeRoll)
                         .offset(y: rollOffset)
+                        .ignoresSafeArea()
+                }
+
+                if settingsPresented {
+                    SettingsSheetView(dismissProgress: .constant(1), onClose: closeSettings)
+                        .background(Color(white: 0.06))
+                        .offset(y: settingsOffset - rollScreenHeight)
                         .ignoresSafeArea()
                 }
             }
@@ -2497,7 +2537,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             updateRotation()
         }
         .onChangeCompat(of: motion.physicalOrientation) { newOrientation in
-            guard !showSettingsSheet else { return }
+            guard !settingsPresented else { return }
             updateRotation(for: newOrientation)
             camera.physicalOrientation = newOrientation
         }

@@ -75,6 +75,12 @@ struct SettingsSheetView: View {
     /// Updated continuously during drag so the parent can bind camera effects.
     var dismissProgress: Binding<CGFloat>
 
+    /// When the view is hosted as a page instead of a
+    /// sheet (the swipe-down settings page), the host
+    /// supplies the close action; the sheet's own dismiss
+    /// is used only when this is nil.
+    var onClose: (() -> Void)? = nil
+
     @State private var presentedMinY: CGFloat = .greatestFiniteMagnitude
 
     @AppStorage("settings.defaultToFrontCamera") private var defaultToFrontCamera: Bool = false
@@ -212,7 +218,7 @@ struct SettingsSheetView: View {
                         let generator = UIImpactFeedbackGenerator(style: .medium)
                         generator.prepare()
                         generator.impactOccurred()
-                        dismiss()
+                        if let onClose { onClose() } else { dismiss() }
                     }
                         .labelStyle(.iconOnly)
                         .foregroundStyle(.white)
