@@ -594,6 +594,11 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // 2026-12-19: the ruler and label outlived the
     // notch).
     @State private var gaugeContentsOpacity: Double = 1
+    // A close (or the close half of a switch) is still
+    // animating: the notch has not landed yet, so an
+    // open must queue behind it instead of growing the
+    // new side while the old side is still moving.
+    @State private var gaugeCloseInFlight: Bool = false
 
     /// Live histogram in the viewfinder: the raw feed's RGB
     /// distribution (not the print preview's) - the exposure
@@ -1375,25 +1380,30 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         // can never land on top of this one.
         gaugeCloseToken = UUID()
         let token = gaugeCloseToken
-        if let current = activeGauge, current != kind {
-            // Direct switch from another open gauge:
-            // close first, THEN open - never both at
-            // once (Jared's video, 2026-12-21: tapping
-            // back and forth between the white balance
-            // and focus gauges ghosted both rulers on
-            // screen at once and ran both edge notches
-            // together, everything sliding around). The
-            // old contents fade, the notch collapses on
-            // the OLD side (lastGaugeKind still names
-            // it), and only once it has landed does the
-            // side flip and the new gauge grow. Rapid
-            // back-and-forth taps just restart the
-            // sequence; the token drops every stale step.
+        let switching = activeGauge != nil && activeGauge != kind
+        if switching || gaugeCloseInFlight {
+            // Switch (or an open landing while a close
+            // is still animating): fully sequential -
+            // the old gauge closes COMPLETELY, its notch
+            // lands, and only then does the new gauge
+            // build in on its own side. The first version
+            // of this sequence opened the new gauge
+            // 0.19s after the close began, while the old
+            // notch's springs were still mid-flight, so
+            // both edges moved at once and the matte
+            // read as sliding across the screen (Jared's
+            // videos, 2026-12-21). The gap below is the
+            // collapse's real settle time: the width
+            // step fires 0.08s after the close with a
+            // 0.3s spring, so nothing is still moving at
+            // 0.55s. Rapid back-and-forth taps restart
+            // the sequence; the token drops stale steps.
             stopGaugeMomentum()
             stopDiscreteMomentum()
             gaugeMomentumValue = nil
             gaugeScrubValue = nil
             gaugePinned = false
+            gaugeCloseInFlight = true
             withAnimation(.easeOut(duration: 0.1)) {
                 gaugeContentsOpacity = 0
             }
@@ -1402,11 +1412,12 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
                     activeGauge = nil
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.19) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
                     guard gaugeCloseToken == token else { return }
                     lastGaugeKind = kind
                     gaugePinned = pinned
                     gaugeContentsOpacity = 1
+                    gaugeCloseInFlight = false
                     withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
                         activeGauge = kind
                     }
@@ -1485,6 +1496,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
 
     private func closeGauge() {
         gaugeCloseToken = UUID()
+        gaugeCloseInFlight = true
         gaugeDiscretePosition = nil
         gaugeDiscreteSettleToken = UUID()
         let token = gaugeCloseToken
@@ -1510,6 +1522,17 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             guard gaugeCloseToken == token else { return }
             withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
                 activeGauge = nil
+            }
+            // The close counts as in flight until the
+            // notch's collapse springs have settled
+            // (the width step fires 0.08s after the nil
+            // with a 0.3s spring), not just until the
+            // contents are gone: an open that lands in
+            // that window queues behind the settle
+            // instead of growing the other edge early.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
+                guard gaugeCloseToken == token else { return }
+                gaugeCloseInFlight = false
             }
         }
     }
