@@ -485,6 +485,19 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // Scrub captures, taken when a drag starts.
     @State private var gaugeDragStartGrid = 0
     @State private var gaugeDragStartLens = 0
+    /// The discrete pickers' (grid, lens) stream position,
+    /// in option steps: fractional while a drag or a
+    /// settle is travelling, nil at rest (the stream then
+    /// sits exactly on the selection). The options scroll
+    /// with the finger like the ruler's detents, and the
+    /// option resting at the centre - level with the
+    /// label - is the selected one (Jared, 2026-12-20).
+    @State private var gaugeDiscretePosition: Double? = nil
+    @State private var gaugeDiscreteSettleToken = UUID()
+    /// The discrete stream's pitch: one option every 52pt
+    /// (a 44pt cell on an 8pt gap), so a drag of one pitch
+    /// moves the stream exactly one option - 1:1.
+    private let gaugeDiscretePitch: CGFloat = 52
     /// The lens gauge's selected option while it is open:
     /// captured from the camera when the gauge opens or a
     /// drag begins, then driven by the scrub and the pinned
@@ -1125,12 +1138,12 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 // option gauge's notch out of the
                 // viewfinder's left edge at vertical centre -
                 // the zoom ruler's frame treatment, rotated -
-                // with the two style glyphs inside it; the
-                // thumb stays down and scrubs vertically,
-                // about 64pt per step across off / thirds /
-                // golden (down = next style), the grid itself
-                // updating live; releasing closes the notch
-                // with the selection standing. Press and hold
+                // with the style glyphs inside it; the
+                // thumb stays down and the glyphs scroll
+                // with it 1:1, the style at the centre
+                // selected (down = next style), the grid
+                // itself updating live; releasing settles
+                // the stream with the selection centred. Press and hold
                 // instead pins the notch open - tap a glyph
                 // to pick, or tap the viewfinder to dismiss.
                 // Gesture-driven
@@ -1158,7 +1171,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                             if !gaugeDragCaptured { beginGaugeDrag(.grid) }
                             scrubGauge(.grid, translationHeight: value.translation.height)
                         }
-                        .onEnded { _ in endGaugeDrag() }
+                        .onEnded { value in endGaugeDrag(velocityY: value.velocity.height) }
                 )
                 .simultaneousGesture(
                     LongPressGesture(minimumDuration: 0.3)
@@ -1204,10 +1217,10 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 // and drag grows the lens gauge's notch out
                 // of the viewfinder's left edge with the
                 // lens options inside it; the thumb stays
-                // down and scrubs vertically, about 64pt
-                // per step, the lens switching live;
-                // releasing closes the notch with the
-                // selection standing. Press and hold instead
+                // down and the options scroll with it 1:1,
+                // the lens at the centre selected and
+                // switching live; releasing settles the
+                // stream with the selection centred. Press and hold instead
                 // pins the notch open - tap an option to
                 // pick, or tap the viewfinder to dismiss.
                 // Gesture-driven rather than a Button, for
@@ -1235,7 +1248,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                             if !gaugeDragCaptured { beginGaugeDrag(.lens) }
                             scrubGauge(.lens, translationHeight: value.translation.height)
                         }
-                        .onEnded { _ in endGaugeDrag() }
+                        .onEnded { value in endGaugeDrag(velocityY: value.velocity.height) }
                 )
                 .simultaneousGesture(
                     LongPressGesture(minimumDuration: 0.3)
@@ -1279,12 +1292,14 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             .animation(.spring(response: 0.25, dampingFraction: 0.8), value: captureGrid)
             .onTapGesture {
                 if gaugePinned {
-                    // Select and let it show - the idle
-                    // auto-close takes the gauge two
-                    // seconds after the tap.
+                    // Select and let it show - the stream
+                    // scrolls the pick to the centre, and
+                    // the idle auto-close takes the gauge
+                    // two seconds after the tap.
                     captureGrid = style
                     gaugeFeedback.selectionChanged()
                     gaugeFeedback.prepare()
+                    settleDiscreteStream(to: style)
                     scheduleGaugeAutoClose()
                 }
             }
@@ -1364,6 +1379,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
 
     private func closeGauge() {
         gaugeCloseToken = UUID()
+        gaugeDiscretePosition = nil
+        gaugeDiscreteSettleToken = UUID()
         let token = gaugeCloseToken
         gaugeMomentumValue = nil
         gaugeMomentumToken = UUID()
@@ -1397,6 +1414,9 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         gaugeSwitchToAuto = nil
         gaugeDragStartGrid = captureGrid
         gaugeDragStartLens = gaugeLensSelection
+        gaugeDiscreteSettleToken = UUID()
+        if kind == .grid { gaugeDiscretePosition = Double(captureGrid) }
+        else if kind == .lens { gaugeDiscretePosition = Double(gaugeLensSelection) }
         gaugeDragStartValue = gaugeValue(kind)
         gaugeDragStartAuto = gaugeIsAuto(kind)
         gaugeLastNotch = notchIndex(kind, gaugeDragStartValue)
@@ -1406,12 +1426,91 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         gaugePopFeedback.prepare()
     }
 
-    private func endGaugeDrag() {
+    private func endGaugeDrag(velocityY: CGFloat = 0) {
         gaugeDragCaptured = false
         gaugeScrubValue = nil
+        // Discrete pickers: the release hands the stream
+        // to physics like the ruler gauges - the flick's
+        // projection (exponential decay, k = 3/s, in
+        // steps) picks the landing option, the selection
+        // follows it, and the stream springs so the
+        // option rests centred.
+        if let kind = activeGauge, kind == .grid || kind == .lens, let position = gaugeDiscretePosition {
+            let count = kind == .grid ? 3 : max(camera.lensOptionCount, 1)
+            let projected = position + Double(velocityY / gaugeDiscretePitch) / 3
+            let target = min(count - 1, max(0, Int(projected.rounded())))
+            applyDiscreteSelection(kind, target)
+            settleDiscreteStream(to: target)
+        }
         // Release is an interaction: the gauge lingers
         // for the idle window, then auto-closes.
         scheduleGaugeAutoClose()
+    }
+
+    /// The discrete stream's position for a drag: 1:1
+    /// with the finger inside the options' range, and
+    /// rubber-banded past either end, so an over-pull
+    /// strains instead of travelling (the same tension
+    /// the ruler gauges use, applied sign-symmetrically).
+    private func discreteScrubPosition(start: Int, count: Int, translationHeight: CGFloat) -> Double {
+        guard count > 1 else { return Double(start) }
+        let raw = Double(start) + Double(translationHeight / gaugeDiscretePitch)
+        let clamped = min(max(raw, 0), Double(count - 1))
+        let over = raw - clamped
+        guard over != 0 else { return clamped }
+        let strained = Double(rubberBand(CGFloat(abs(over)) * gaugeDiscretePitch) / gaugeDiscretePitch)
+        return clamped + (over > 0 ? strained : -strained)
+    }
+
+    /// Apply a discrete picker's selection - the grid
+    /// style, or the lens (switched live on the camera) -
+    /// with the selection haptic. One path for the scrub,
+    /// the release settle and the pinned taps.
+    private func applyDiscreteSelection(_ kind: GaugeKind, _ index: Int) {
+        if kind == .grid {
+            if index != captureGrid {
+                captureGrid = index
+                gaugeFeedback.selectionChanged()
+                gaugeFeedback.prepare()
+            }
+        } else if kind == .lens {
+            if index != gaugeLensSelection {
+                gaugeLensSelection = index
+                camera.selectLens(at: index)
+                gaugeFeedback.selectionChanged()
+                gaugeFeedback.prepare()
+            }
+        }
+    }
+
+    /// Settle the discrete stream onto an option: the
+    /// position springs to it and then clears, so at
+    /// rest the stream sits exactly on the selection.
+    private func settleDiscreteStream(to target: Int) {
+        let token = UUID()
+        gaugeDiscreteSettleToken = token
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
+            gaugeDiscretePosition = Double(target)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            guard gaugeDiscreteSettleToken == token else { return }
+            gaugeDiscretePosition = nil
+        }
+    }
+
+    /// Where the discrete stream currently sits: the
+    /// live position while dragging or settling, the
+    /// selection at rest.
+    private func discreteDisplayPosition(_ kind: GaugeKind) -> Double {
+        if let live = gaugeDiscretePosition { return live }
+        return kind == .grid ? Double(captureGrid) : Double(gaugeLensSelection)
+    }
+
+    /// The stream's end fade: full strength through the
+    /// notch's heart, gone a pitch past it - the way
+    /// Halide's strip dims its far icons.
+    private func discreteCellFade(distance: CGFloat) -> Double {
+        distance <= 96 ? 1 : max(0, 1 - Double(distance - 96) / 28)
     }
 
     /// While a gauge menu is open, a vertical drag
@@ -1431,7 +1530,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         case .ended:
             guard gaugeDragCaptured else { return }
             if kind == .grid || kind == .lens {
-                endGaugeDrag()
+                endGaugeDrag(velocityY: velocityY)
             } else {
                 endManualDrag(kind: kind, velocityY: velocityY, fromRuler: false)
             }
@@ -1577,30 +1676,22 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             gaugeMomentumToken = UUID()
         }
         if kind == .grid {
-            let position = CGFloat(gaugeDragStartGrid) + translationHeight / 64
-            let scrubbed = min(2, max(0, Int(position.rounded())))
-            if scrubbed != captureGrid {
-                captureGrid = scrubbed
-                gaugeFeedback.selectionChanged()
-                gaugeFeedback.prepare()
-            }
+            let position = discreteScrubPosition(start: gaugeDragStartGrid, count: 3, translationHeight: translationHeight)
+            gaugeDiscretePosition = position
+            applyDiscreteSelection(.grid, min(2, max(0, Int(position.rounded()))))
             return
         }
         if kind == .lens {
             // The grid's discrete scrub, over the lens
-            // options: ~64pt per step, down = next lens,
-            // the lens itself switching live as the scrub
-            // crosses each step.
+            // options: the stream follows the finger 1:1
+            // at one pitch per step, down = next lens, the
+            // lens itself switching live as each option
+            // crosses the centre.
             let count = camera.lensOptionCount
             guard count > 0 else { return }
-            let position = CGFloat(gaugeDragStartLens) + translationHeight / 64
-            let scrubbed = min(count - 1, max(0, Int(position.rounded())))
-            if scrubbed != gaugeLensSelection {
-                gaugeLensSelection = scrubbed
-                camera.selectLens(at: scrubbed)
-                gaugeFeedback.selectionChanged()
-                gaugeFeedback.prepare()
-            }
+            let position = discreteScrubPosition(start: gaugeDragStartLens, count: count, translationHeight: translationHeight)
+            gaugeDiscretePosition = position
+            applyDiscreteSelection(.lens, min(count - 1, max(0, Int(position.rounded()))))
             return
         }
         let dy = translationHeight
@@ -1927,11 +2018,13 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
 
     // The open gauge's contents, seated in the left-edge
     // notch (the notch itself is drawn by
-    // viewFinderCutoutOverlay): for the grid, the two style
-    // glyphs; for a manual control, the ruler with the
+    // viewFinderCutoutOverlay): for the discrete pickers
+    // (grid, lens), a stream of options that scrolls with
+    // the finger; for a manual control, the ruler with the
     // Auto step (an A) as a detent in its stream. The
     // selection's name, or the control's live value, rides
-    // just right of the notch at the ruler's centre height.
+    // just right of the notch at the centre height - the
+    // height the stream's selected option rests at.
     @ViewBuilder
     /// The lens menu's options, in order: the zoom
     /// presets' own labels on a virtual device (".5x",
@@ -1963,13 +2056,15 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             .animation(.spring(response: 0.25, dampingFraction: 0.8), value: gaugeLensSelection)
             .onTapGesture {
                 if gaugePinned {
-                    // Select and let it show - the idle
-                    // auto-close takes the gauge two
-                    // seconds after the tap.
+                    // Select and let it show - the stream
+                    // scrolls the pick to the centre, and
+                    // the idle auto-close takes the gauge
+                    // two seconds after the tap.
                     gaugeLensSelection = index
                     camera.selectLens(at: index)
                     gaugeFeedback.selectionChanged()
                     gaugeFeedback.prepare()
+                    settleDiscreteStream(to: index)
                     scheduleGaugeAutoClose()
                 }
             }
@@ -1979,22 +2074,34 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     private func gaugeContents(kind: GaugeKind, width: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat) -> some View {
         let centerY = viewFinderTop + viewFinderHeight / 2
         if kind == .grid {
-            VStack(spacing: 8) {
-                gridGaugeGlyph(style: 1)
-                gridGaugeGlyph(style: 2)
+            // All three styles have a cell, off included
+            // (its glyph is the empty outline). The cells
+            // fade as they near the stream's ends.
+            let position = discreteDisplayPosition(.grid)
+            ZStack {
+                ForEach(0..<3, id: \.self) { style in
+                    let y = centerY + (CGFloat(style) - CGFloat(position)) * gaugeDiscretePitch
+                    gridGaugeGlyph(style: style)
+                        .position(x: 24, y: y)
+                        .opacity(discreteCellFade(distance: abs(y - centerY)))
+                        .allowsHitTesting(abs(y - centerY) < 100)
+                }
             }
-            .position(x: 24, y: centerY)
             .zIndex(6)
             .allowsHitTesting(gaugePinned)
             .opacity(gaugeContentsOpacity)
             .transition(.opacity)
         } else if kind == .lens {
-            VStack(spacing: 8) {
+            let position = discreteDisplayPosition(.lens)
+            ZStack {
                 ForEach(lensOptions.indices, id: \.self) { index in
+                    let y = centerY + (CGFloat(index) - CGFloat(position)) * gaugeDiscretePitch
                     lensGaugeCell(index: index)
+                        .position(x: 24, y: y)
+                        .opacity(discreteCellFade(distance: abs(y - centerY)))
+                        .allowsHitTesting(abs(y - centerY) < 100)
                 }
             }
-            .position(x: 24, y: centerY)
             .zIndex(6)
             .allowsHitTesting(gaugePinned)
             .opacity(gaugeContentsOpacity)
