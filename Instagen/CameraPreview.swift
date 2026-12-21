@@ -777,17 +777,23 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 // after - the zoom notch's choreography.
                 isGaugeNotchDepthExpanded = true
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-                    isGaugeNotchWidthExpanded = true
+                    // Guarded: a close that lands inside this
+                    // window must not be undone by the stale
+                    // step, and vice versa below - rapid
+                    // close/reopen cycles used to leave the
+                    // spline collapsed under open contents
+                    // (Jared, 2026-12-20).
+                    if activeGauge != nil { isGaugeNotchWidthExpanded = true }
                 }
             } else {
                 // Close: depth, then width - nearly
                 // immediate now, because closeGauge already
                 // faded the contents out before this fired.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
-                    isGaugeNotchDepthExpanded = false
+                    if activeGauge == nil { isGaugeNotchDepthExpanded = false }
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                    isGaugeNotchWidthExpanded = false
+                    if activeGauge == nil { isGaugeNotchWidthExpanded = false }
                 }
             }
         }
@@ -1126,10 +1132,17 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// it first. A drag still in flight at the deadline
     /// re-arms instead of closing mid-gesture.
     private func scheduleGaugeAutoClose() {
+        // A pinned gauge stays until it is dismissed - the
+        // idle auto-close is only the unpinned linger after
+        // a scrub. (Jared, 2026-12-20: the lens menu kept
+        // turning itself off after a pick; the deadline was
+        // firing under the pinned menu because picking was
+        // the last re-arm and two idle seconds followed it.)
+        if gaugePinned { return }
         let token = UUID()
         gaugeCloseToken = token
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-            guard gaugeCloseToken == token, activeGauge != nil else { return }
+            guard gaugeCloseToken == token, activeGauge != nil, !gaugePinned else { return }
             AppLogger.shared.log(.info, "Gauge", "auto-close deadline kind=\(String(describing: activeGauge)) dragCaptured=\(gaugeDragCaptured)")
             if gaugeDragCaptured {
                 scheduleGaugeAutoClose()
