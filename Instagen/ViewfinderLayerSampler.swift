@@ -15,7 +15,8 @@
 //
 //  Peaking reads the BGRA video feed: half-scale, an
 //  edge pass, a hard threshold, and the survivors
-//  become a white mask (Jared: white peaking) that the
+//  become a green mask (Jared first specced white, then
+//  switched to Halide-style green for visibility, Dec 20) that the
 //  screen composites over the live view. The depth map
 //  renders the depth output's buffer as grayscale -
 //  near bright, far dark, invalid black. The two
@@ -137,7 +138,7 @@ final class ViewfinderLayerSampler: NSObject, AVCaptureVideoDataOutputSampleBuff
             "inputRadius": 2.0
         ])?.outputImage else { return }
 
-        // Blend white over transparency through the
+        // Blend green over transparency through the
         // thresholded strength. CIBlendWithMask reads
         // the mask's LUMINANCE, not its alpha (measured
         // Dec 20: a strength-in-alpha mask has black RGB
@@ -146,7 +147,7 @@ final class ViewfinderLayerSampler: NSObject, AVCaptureVideoDataOutputSampleBuff
         // thresholded image itself, strength in RGB, is
         // the mask.
         guard let mask = CIFilter(name: "CIBlendWithMask", parameters: [
-            kCIInputImageKey: CIImage(color: .white).cropped(to: frame.extent),
+            kCIInputImageKey: CIImage(color: CIColor(red: 0, green: 1, blue: 0)).cropped(to: frame.extent),
             kCIInputBackgroundImageKey: CIImage(color: .clear).cropped(to: frame.extent),
             kCIInputMaskImageKey: thickened
         ])?.outputImage else { return }
