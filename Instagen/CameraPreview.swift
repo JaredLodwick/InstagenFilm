@@ -307,7 +307,16 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
 
     /// The film roll sheet, presented from the footer's roll button
     /// (PHASE3-NOTES §3).
-    @State private var showFilmRoll: Bool = false
+    /// The coupled gallery sheet (Jared, 2026-12-20): the
+    /// roll is an overlay, not a cover, and ONE offset drives
+    /// both pages - the roll sits at rollOffset while the
+    /// camera page rides at rollOffset - rollScreenHeight, so
+    /// opening slides the camera up off the top as the roll
+    /// rises, and closing (button or the roll's own pull)
+    /// brings it back down. One sheet, two pages.
+    @State private var rollPresented = false
+    @State private var rollOffset: CGFloat = 0
+    @State private var rollScreenHeight: CGFloat = UIScreen.main.bounds.height
 
     /// The tap-to-focus reticle, in the viewfinder stack's
     /// own coordinates: where it sits, whether it is a lock
@@ -513,7 +522,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     generator.prepare()
                     generator.impactOccurred()
                 }
-                showFilmRoll = true
+                openRoll()
             }, onTap: {
                 if gaugePinned { closeGauge() }
                 if isZoomSliderExpanded {
@@ -630,7 +639,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             reticlePoint = nil
             reticleLocked = false
         }
-        .onChangeCompat(of: showFilmRoll) { isOpen in
+        .onChangeCompat(of: rollPresented) { isOpen in
             updatePreviewPause()
             // The roll is a full page now, not a sheet: while it
             // (or the shot viewer inside it) is up, the camera
@@ -650,7 +659,33 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// settings sheet) or the app leaves the foreground - the
     /// sources are OR-ed so one closing never unpauses another.
     private func updatePreviewPause() {
-        previewController.setPaused(showFilmRoll || showSettingsSheet || scenePhase != .active)
+        previewController.setPaused(rollPresented || showSettingsSheet || scenePhase != .active)
+    }
+
+    /// Open the coupled sheet: mount the roll one screen
+    /// below, then slide the pair up together.
+    private func openRoll() {
+        rollOffset = rollScreenHeight
+        rollPresented = true
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.92)) {
+            rollOffset = 0
+        }
+    }
+
+    /// Close the coupled sheet from wherever the shared
+    /// offset currently stands (rest, or a pull release):
+    /// slide the pair down, then unmount the roll and
+    /// restart the session - the old cover's onDismiss job.
+    /// The guard keeps a reopen mid-close from unmounting
+    /// a roll that is on its way back up.
+    private func closeRoll() {
+        withAnimation(.easeInOut(duration: 0.3)) {
+            rollOffset = rollScreenHeight
+        } completion: {
+            guard rollOffset >= rollScreenHeight - 1 else { return }
+            rollPresented = false
+            camera.startSession()
+        }
     }
 
     @ViewBuilder
@@ -1918,7 +1953,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     handleVideoPressEnd()
                 },
                 openRoll: {
-                    showFilmRoll = true
+                    openRoll()
                 },
                 bottomSafeInset: bottomSafeInset,
                 isZoomSliderExpanded: $isZoomSliderExpanded,
@@ -2151,7 +2186,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             // motion updates (Jared, 2026-12-19). Removing it
             // also releases the motion service (its
             // onDisappear), so it costs nothing while hidden.
-            if !showFilmRoll && !showSettingsSheet {
+            if !rollPresented && !showSettingsSheet {
                 LevelGaugeView(rotationAngle: rotationAngle)
                     .position(x: width / 2, y: viewFinderTop + viewFinderHeight / 2)
                     .offset(y: -styleMenuProgress * slideUpDistance)
@@ -2262,7 +2297,18 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             let safeTop = geo.safeAreaInsets.top
             let bottomSafe = geo.safeAreaInsets.bottom
 
-            cameraContent(width: width, height: height, safeAreaTop: safeTop, bottomSafeInset: bottomSafe)
+            ZStack {
+                cameraContent(width: width, height: height, safeAreaTop: safeTop, bottomSafeInset: bottomSafe)
+                    .offset(y: rollPresented ? rollOffset - rollScreenHeight : 0)
+
+                if rollPresented {
+                    FilmRollView(pullOffset: $rollOffset, requestClose: closeRoll)
+                        .offset(y: rollOffset)
+                        .ignoresSafeArea()
+                }
+            }
+            .onAppear { rollScreenHeight = height }
+            .onChangeCompat(of: height) { rollScreenHeight = $0 }
         }
         .background(Color.black)
         .ignoresSafeArea()
@@ -2315,15 +2361,6 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         }
         .onDisappear {
             motion.release()
-        }
-        // Full page, not a sheet (2026-12-17): the roll and the
-        // shot viewer inside it cover the camera completely, the
-        // session stops while they are up (see the showFilmRoll
-        // change handler), and restarts when the page closes.
-        .fullScreenCover(isPresented: $showFilmRoll, onDismiss: {
-            camera.startSession()
-        }) {
-            FilmRollView()
         }
     }
 

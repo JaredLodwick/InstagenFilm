@@ -11,13 +11,15 @@
 //  shot can be printed again on another emulsion). Developed prints
 //  save themselves to Photos - there is no save button anywhere.
 //
-//  Presented full-page from the camera screen's roll button (the
-//  camera session stops while it is up). The way back is the X in
-//  the toolbar or a pull down from the top of the grid (Jared,
-//  2026-12-20 - a full-screen cover has no built-in pull to
-//  dismiss, and the grid's scroll view swallows the pull, so the
-//  roll implements its own; the gap predates the fork, it was in
-//  the original app too).
+//  Presented from the camera screen's roll button as an overlay
+//  coupled to the camera page: one shared offset (owned by the
+//  camera screen) slides the camera up off the top as the roll
+//  rises, and back down as it leaves - the two pages move as one
+//  sheet (Jared, 2026-12-20). The camera session stops while it
+//  is up. The way back is the X in the toolbar or a pull down
+//  from the top of the grid (the pull is the roll's own - the
+//  grid's scroll view swallows it otherwise; the gap predates
+//  the fork, it was in the original app too).
 //  Reads the store and lab from the environment (injected at the
 //  app root in InstagenFilmApp).
 //
@@ -50,7 +52,14 @@ enum ViewerZone {
 
 struct FilmRollView: View {
     @EnvironmentObject private var store: FilmRollStore
-    @Environment(\.dismiss) private var dismiss
+    /// The roll's vertical offset, owned by the camera screen:
+    /// the same value positions this view, counter-slides the
+    /// camera page and receives this view's pull gesture, so
+    /// the two pages always move together.
+    @Binding var pullOffset: CGFloat
+    /// Ask the camera screen to close the roll: it animates
+    /// the shared offset home and unmounts this view.
+    var requestClose: () -> Void
     @State private var selectedShotID: UUID?
     /// Global frames of the grid cells, reported up by the cells
     /// themselves - the hero flight starts from the tapped
@@ -97,12 +106,11 @@ struct FilmRollView: View {
         return seen
     }
 
-    /// Pull-to-dismiss (see rollPullGesture): how far the
-    /// whole roll has been pulled down from the top of the
-    /// grid, whether the pull owns the current drag, and the
-    /// grid content's offset in its scroll view (0 at rest at
-    /// the top, negative once scrolled up).
-    @State private var pullOffset: CGFloat = 0
+    /// Pull-to-dismiss (see rollPullGesture): whether the
+    /// pull owns the current drag, and the grid content's
+    /// offset in its scroll view (0 at rest at the top,
+    /// negative once scrolled up). The pull distance itself
+    /// lives in the shared pullOffset above.
     @State private var pullEngaged = false
     @State private var scrollMinY: CGFloat = 0
 
@@ -171,7 +179,7 @@ struct FilmRollView: View {
                 // Jared in the gallery).
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Close", systemImage: "xmark") {
-                        dismiss()
+                        requestClose()
                     }
                     .labelStyle(.iconOnly)
                     .foregroundStyle(.white)
@@ -205,7 +213,6 @@ struct FilmRollView: View {
                 }
             }
         }
-        .offset(y: pullOffset)
         .simultaneousGesture(rollPullGesture)
         .onPreferenceChange(RollScrollOffsetKey.self) { scrollMinY = $0 }
         // The viewer is an overlay over the whole stack (nav bar
@@ -283,17 +290,12 @@ struct FilmRollView: View {
                 pullEngaged = false
                 if pullOffset > 130
                     || value.predictedEndTranslation.height > 300 {
-                    // Fly off, then dismiss inside a disabled
-                    // transaction: the page is already off the
-                    // screen, so the cover's own slide-down
-                    // would only replay the trip.
-                    withAnimation(.easeIn(duration: 0.22)) {
-                        pullOffset = UIScreen.main.bounds.height
-                    } completion: {
-                        var instant = Transaction()
-                        instant.disablesAnimations = true
-                        withTransaction(instant) { dismiss() }
-                    }
+                    // Hand the flight home to the camera
+                    // screen: it animates the shared offset
+                    // the rest of the way down (the camera
+                    // page riding back in above) and unmounts
+                    // the roll at the bottom.
+                    requestClose()
                 } else {
                     withAnimation(.spring(response: 0.35,
                                           dampingFraction: 0.85)) {
