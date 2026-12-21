@@ -1957,9 +1957,12 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
 
     /// The portrait hinge (Jared, 2026-12-20): is there a
     /// device + format on this phone that offers Apple
-    /// ProRAW and depth data delivery TOGETHER? Depth
-    /// support is a pure format property, readable for
-    /// free; the ProRAW offer is modal - it can only be
+    /// ProRAW and depth data delivery TOGETHER? The
+    /// depth-pipeline formats are a free format property
+    /// (supportedDepthDataFormats); photo depth delivery
+    /// itself is the photo output's verdict for the
+    /// applied format, and the ProRAW offer is modal -
+    /// both can only be
     /// read for the session's CURRENT input device, with
     /// the candidate format applied. So, once, during the
     /// initial configuration (session not yet running):
@@ -1981,7 +1984,7 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
         var hinge: [String] = []
         for device in discovery.devices {
             let lens = Self.lensName(for: device)
-            let depthFormats = device.formats.filter { $0.isDepthDataDeliverySupported }
+            let depthFormats = device.formats.filter { !$0.supportedDepthDataFormats.isEmpty }
             guard !depthFormats.isEmpty else {
                 AppLogger.shared.log(.info, "PortraitProbe", "\(lens): depth-capable formats 0/\(device.formats.count) - no photo depth on this device")
                 continue
@@ -2009,9 +2012,17 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
             for format in ordered.prefix(16) {
                 guard applyPhotoFormat(format, to: device) else { continue }
                 swept += 1
+                // Photo depth support is not a format
+                // property (an earlier draft used a member
+                // that does not exist and failed the build,
+                // 2026-12-20): it is the photo OUTPUT's
+                // verdict for the format currently applied,
+                // read here alongside the ProRAW offer - the
+                // two together are the joint test.
+                let depthOK = photoOutput.isDepthDataDeliverySupported
                 let offered = rawPixelFormatTypes(proRAWMode: true)
                 let proRAW = offered.filter { !Self.bayerRawPixelFormatTypes.contains($0) }
-                if !proRAW.isEmpty {
+                if depthOK && !proRAW.isEmpty {
                     let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
                     joint.append("\(dims.width)x\(dims.height) offers \(Self.rawInventoryDescription(proRAW))")
                 }
