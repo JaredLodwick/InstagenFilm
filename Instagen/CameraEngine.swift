@@ -1360,7 +1360,7 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
             return
         }
         let iso = min(max(filmISO, device.activeFormat.minISO), device.activeFormat.maxISO)
-        device.setExposureModeCustom(duration: AVCaptureExposureDurationCurrent,
+        device.setExposureModeCustom(duration: AVCaptureDevice.currentExposureDuration,
                                      iso: iso, completionHandler: nil)
     }
 
