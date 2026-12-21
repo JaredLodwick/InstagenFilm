@@ -98,31 +98,43 @@ final class ViewfinderLayerSampler: NSObject, AVCaptureVideoDataOutputSampleBuff
         lastPeakingAt = now
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
 
-        // Upright first, at half scale: peaking reads
-        // local contrast, not pixels, and the mask is
-        // displayed scaled back up over the viewfinder.
+        // Upright, at the buffer's own resolution. An
+        // earlier cut processed at half scale to save
+        // GPU; the averaging erased exactly the fine
+        // texture edges peaking exists to show (measured
+        // against Halide on the same scene, Dec 20).
         let frame = CIImage(cvPixelBuffer: pixelBuffer)
             .oriented(forExifOrientation: exifOrientation())
-            .transformed(by: CGAffineTransform(scaleX: 0.5, y: 0.5))
 
         guard let edges = CIFilter(name: "CIEdges", parameters: [
             kCIInputImageKey: frame,
             kCIInputIntensityKey: 1.0
         ])?.outputImage else { return }
 
-        // Threshold: (strength - 0.05) * 4, clamped by
-        // the render. Measured on device (Dec 20): with
-        // the first cut's *8 - 3.2 the mask's max alpha
-        // was 0 - CIEdges values in a real room sit under
-        // 0.4, so the floor is 0.05 and full strength
-        // arrives at 0.30.
+        // Threshold: (strength - 0.02) * 8, clamped by
+        // the render - the floor sits at the sensor
+        // noise and full strength arrives at 0.145, so
+        // texture-level edges (carpet grain, fabric)
+        // register, not just screen-bright steps. The
+        // first cuts were far too strict: *8 - 3.2 let
+        // nothing through, and (e - 0.05) * 4 left real
+        // edges at a fraction of full alpha.
         guard let thresholded = CIFilter(name: "CIColorMatrix", parameters: [
             kCIInputImageKey: edges,
-            "inputRVector": CIVector(x: 4, y: 0, z: 0, w: 0),
-            "inputGVector": CIVector(x: 0, y: 4, z: 0, w: 0),
-            "inputBVector": CIVector(x: 0, y: 0, z: 4, w: 0),
+            "inputRVector": CIVector(x: 8, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: 8, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: 8, w: 0),
             "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
-            "inputBiasVector": CIVector(x: -0.2, y: -0.2, z: -0.2, w: 0)
+            "inputBiasVector": CIVector(x: -0.16, y: -0.16, z: -0.16, w: 0)
+        ])?.outputImage else { return }
+
+        // Thicken: a one-pixel line at preview scale is
+        // nearly invisible, which is how the working
+        // build still read as broken. A small morphology
+        // maximum spreads the strength to a ~4px line.
+        guard let thickened = CIFilter(name: "CIMorphologyMaximum", parameters: [
+            kCIInputImageKey: thresholded,
+            "inputRadius": 2.0
         ])?.outputImage else { return }
 
         // Blend white over transparency through the
@@ -136,7 +148,7 @@ final class ViewfinderLayerSampler: NSObject, AVCaptureVideoDataOutputSampleBuff
         guard let mask = CIFilter(name: "CIBlendWithMask", parameters: [
             kCIInputImageKey: CIImage(color: .white).cropped(to: frame.extent),
             kCIInputBackgroundImageKey: CIImage(color: .clear).cropped(to: frame.extent),
-            kCIInputMaskImageKey: thresholded
+            kCIInputMaskImageKey: thickened
         ])?.outputImage else { return }
 
         if let cgImage = render(mask) {
@@ -151,7 +163,7 @@ final class ViewfinderLayerSampler: NSObject, AVCaptureVideoDataOutputSampleBuff
                 // Scan small renders of both: the mask's max
                 // alpha and the raw edges' max value.
                 var maxAlpha: UInt8 = 0
-                let probe = mask.transformed(by: CGAffineTransform(scaleX: 0.1, y: 0.1))
+                let probe = mask.transformed(by: CGAffineTransform(scaleX: 0.5, y: 0.5))
                 if let small = render(probe),
                    let data = small.dataProvider?.data,
                    let bytes = CFDataGetBytePtr(data) {
@@ -161,7 +173,7 @@ final class ViewfinderLayerSampler: NSObject, AVCaptureVideoDataOutputSampleBuff
                     }
                 }
                 var maxEdge: UInt8 = 0
-                let edgeProbe = edges.transformed(by: CGAffineTransform(scaleX: 0.1, y: 0.1))
+                let edgeProbe = edges.transformed(by: CGAffineTransform(scaleX: 0.5, y: 0.5))
                 if let small = render(edgeProbe),
                    let data = small.dataProvider?.data,
                    let bytes = CFDataGetBytePtr(data) {
