@@ -637,6 +637,11 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // depth, then width.
     @State private var isGaugeNotchDepthExpanded: Bool = false
     @State private var isGaugeNotchWidthExpanded: Bool = false
+    // The same notch, rotated: Style 2's lens gauge
+    // grows the matte's BOTTOM notch (the shape the old
+    // zoom slider used) instead of the left one.
+    @State private var isGaugeBottomNotchDepthExpanded: Bool = false
+    @State private var isGaugeBottomNotchWidthExpanded: Bool = false
     @State private var zoomButtonCenterY: CGFloat = 0
     @State private var styleMenuProgress: CGFloat = 0
 
@@ -944,6 +949,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isZoomNotchWidthExpanded)
         .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isGaugeNotchDepthExpanded)
         .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isGaugeNotchWidthExpanded)
+        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isGaugeBottomNotchDepthExpanded)
+        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isGaugeBottomNotchWidthExpanded)
         .onChange(of: isZoomSliderExpanded) { _, expanded in
             if expanded {
                 isZoomSliderVisible = true
@@ -994,6 +1001,24 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
                     if !notchGaugeOpen { isGaugeNotchWidthExpanded = false }
+                }
+            }
+            // The rotated notch: Style 2's lens gauge
+            // grows the BOTTOM notch with the same
+            // depth-then-width choreography (and the
+            // same live-state guards on the way down).
+            let bottomGaugeOpen = kind == .lens && controlLayout == 2
+            if bottomGaugeOpen {
+                isGaugeBottomNotchDepthExpanded = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                    if activeGauge == .lens && controlLayout == 2 { isGaugeBottomNotchWidthExpanded = true }
+                }
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
+                    if !(activeGauge == .lens && controlLayout == 2) { isGaugeBottomNotchDepthExpanded = false }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    if !(activeGauge == .lens && controlLayout == 2) { isGaugeBottomNotchWidthExpanded = false }
                 }
             }
         }
@@ -1458,49 +1483,37 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         distance <= 96 ? 1 : max(0, 1 - Double(distance - 96) / 28)
     }
 
-    /// The horizontal stream's position for a drag
-    /// (Style 2's lens bar): the mirror of the vertical
-    /// stream - options ascend left to right (.5x, 1x,
-    /// 5x), the strip moves WITH the finger, so dragging
-    /// left walks toward the longer lenses and the
-    /// position runs opposite the translation. Same
-    /// sign-symmetric rubber band past the ends.
-    private func discreteScrubPositionX(start: Int, count: Int, translationWidth: CGFloat) -> Double {
-        guard count > 1 else { return Double(start) }
-        let raw = Double(start) - Double(translationWidth / gaugeDiscretePitch)
-        let clamped = min(max(raw, 0), Double(count - 1))
-        let over = raw - clamped
-        guard over != 0 else { return clamped }
-        let strained = Double(rubberBand(CGFloat(abs(over)) * gaugeDiscretePitch) / gaugeDiscretePitch)
-        return clamped + (over > 0 ? strained : -strained)
-    }
-
-    /// Scrub the horizontal lens bar: 1:1 with the
-    /// finger, the lens switching live as each option
-    /// crosses the centre - applyDiscreteSelection is
-    /// the same path the vertical stream uses.
+    /// Scrub the rotated lens gauge (Style 2): the
+    /// vertical stream's own scrub, fed the horizontal
+    /// translation - the component is rotated, not
+    /// rebuilt (Jared, 2026-12-21), so the position
+    /// math, the rubber band, the live selection and
+    /// the settle are the notch stream's, unchanged.
+    /// Dragging right moves the stream right and walks
+    /// toward the longer lenses, exactly as dragging
+    /// down did on the left edge.
     private func scrubHorizontalLens(translationWidth: CGFloat) {
         guard translationWidth.isFinite else { return }
         gaugeLastDragActivity = Date()
         scheduleGaugeAutoClose()
         let count = camera.lensOptionCount
         guard count > 0 else { return }
-        let position = discreteScrubPositionX(start: gaugeDragStartLens, count: count, translationWidth: translationWidth)
+        let position = discreteScrubPosition(start: gaugeDragStartLens, count: count, translationHeight: translationWidth)
         gaugeDiscretePosition = position
         applyDiscreteSelection(.lens, min(count - 1, max(0, Int(position.rounded()))))
     }
 
-    /// Release of a horizontal lens drag: the flick's
-    /// projection picks the landing option (the
-    /// vertical endGaugeDrag's discrete branch with the
-    /// horizontal sign), the stream settles centred on
-    /// it, and the idle auto-close takes the bar.
+    /// Release of a horizontal lens drag: the vertical
+    /// endGaugeDrag's discrete branch with the X
+    /// velocity - the flick's projection picks the
+    /// landing option, the stream settles centred on
+    /// it, and the idle auto-close takes the gauge.
     private func endHorizontalLensDrag(velocityX: CGFloat) {
         gaugeDragCaptured = false
         gaugeScrubValue = nil
         if let position = gaugeDiscretePosition {
             let count = max(camera.lensOptionCount, 1)
-            let projected = position - Double(velocityX / gaugeDiscretePitch) / 3
+            let projected = position + Double(velocityX / gaugeDiscretePitch) / 3
             let target = min(count - 1, max(0, Int(projected.rounded())))
             applyDiscreteSelection(.lens, target)
             settleDiscreteStream(to: target)
@@ -2276,45 +2289,48 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         .accessibilityLabel("Zoom")
     }
 
-    /// Style 2's lens bar: the current discrete stream
-    /// menu laid horizontally along the viewfinder's
-    /// bottom edge (Jared, 2026-12-21 - the same stream
-    /// as the left-edge notch version, reoriented). A
-    /// glass capsule track centred on the zoom button's
-    /// spot; the options stream through its centre,
-    /// ascending left to right, moving 1:1 with the
-    /// drag; the centred option is the selected lens,
-    /// switched live. Cells are the notch stream's own
-    /// lensGaugeCell, tap-to-pick included for the
-    /// pinned state.
+    /// Style 2's lens gauge contents: gaugeContents'
+    /// lens branch, transposed - the component rotated
+    /// to the bottom edge, not a new component (Jared,
+    /// 2026-12-21). The cells ride the matte's bottom
+    /// notch (24pt up from the viewfinder's bottom
+    /// edge, mirroring the column's 24pt in from the
+    /// left), the stream runs through the horizontal
+    /// centre with the same (position - index) offset
+    /// the vertical stream uses - so the longer lenses
+    /// sit to the left, as they sat above on the edge -
+    /// and the readout label floats above the row at
+    /// the same 36pt gap the vertical label keeps from
+    /// its column.
     @ViewBuilder
-    private func horizontalLensBar(width: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat) -> some View {
+    private func horizontalLensContents(width: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat) -> some View {
         let position = discreteDisplayPosition(.lens)
-        let centerY = viewFinderTop + viewFinderHeight - 34
-        // The track hugs the stream: one pitch per gap
-        // between options plus a cell's worth of breathing
-        // room at each end (the first build's fixed
-        // 310x64 slab dwarfed three small labels -
-        // Jared's screenshot, 2026-12-21).
-        let trackWidth = CGFloat(max(lensOptions.count - 1, 0)) * gaugeDiscretePitch + 160
+        let centerX = width / 2
+        let rowY = viewFinderTop + viewFinderHeight - 24
         ZStack {
-            GlassContainer(in: Capsule(), level: .clear) {
-                Color.clear.frame(width: trackWidth, height: 54)
-            }
-            .position(x: width / 2, y: centerY)
-
             ForEach(lensOptions.indices, id: \.self) { index in
-                let x = width / 2 + (CGFloat(index) - CGFloat(position)) * gaugeDiscretePitch
+                let x = centerX + (CGFloat(position) - CGFloat(index)) * gaugeDiscretePitch
                 lensGaugeCell(index: index)
-                    .position(x: x, y: centerY)
-                    .opacity(discreteCellFade(distance: abs(x - width / 2)))
-                    .allowsHitTesting(abs(x - width / 2) < 100)
+                    .position(x: x, y: rowY)
+                    .opacity(discreteCellFade(distance: abs(x - centerX)))
+                    .allowsHitTesting(abs(x - centerX) < 100)
             }
         }
         .zIndex(6)
         .allowsHitTesting(gaugePinned)
         .opacity(gaugeContentsOpacity)
         .transition(.opacity)
+
+        Text(gaugeLabel(.lens))
+            .font(.system(size: 16, weight: .bold, design: .rounded))
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.45), radius: 3, x: 0, y: 1)
+            .frame(width: 180, alignment: .center)
+            .position(x: centerX, y: rowY - 47)
+            .zIndex(6)
+            .allowsHitTesting(false)
+            .opacity(gaugeContentsOpacity)
+            .transition(.opacity)
     }
 
     // The PRINT PREVIEW badge that used to pin to the
@@ -2786,10 +2802,10 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 slideUpDistance: slideUpDistance,
                 bottomCornerRadius: 36,
                 safeAreaTop: safeAreaTop,
-                notchDepth: isZoomNotchDepthExpanded ? 36 : 0,
+                notchDepth: isGaugeBottomNotchDepthExpanded ? 48 : (isZoomNotchDepthExpanded ? 36 : 0),
                 notchWidthFraction: 0.80,
-                outerHalfWidth: isZoomNotchWidthExpanded ? 155 : 20,
-                innerHalfWidth: isZoomNotchWidthExpanded ? 90 : 5,
+                outerHalfWidth: (isGaugeBottomNotchWidthExpanded || isZoomNotchWidthExpanded) ? 155 : 20,
+                innerHalfWidth: (isGaugeBottomNotchWidthExpanded || isZoomNotchWidthExpanded) ? 90 : 5,
                 leftNotchDepth: isGaugeNotchDepthExpanded ? 48 : 0,
                 leftOuterHalfHeight: isGaugeNotchWidthExpanded ? (lastGaugeKind == .grid ? 110 : 155) : 20,
                 leftInnerHalfHeight: isGaugeNotchWidthExpanded ? (lastGaugeKind == .grid ? 58 : 90) : 5
@@ -2851,7 +2867,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             // along the viewfinder's bottom edge.
             if let kind = activeGauge {
                 if kind == .lens && controlLayout == 2 {
-                    horizontalLensBar(width: width, viewFinderTop: viewFinderTop, viewFinderHeight: viewFinderHeight)
+                    horizontalLensContents(width: width, viewFinderTop: viewFinderTop, viewFinderHeight: viewFinderHeight)
                 } else {
                     gaugeContents(kind: kind, width: width, viewFinderTop: viewFinderTop, viewFinderHeight: viewFinderHeight)
                 }
