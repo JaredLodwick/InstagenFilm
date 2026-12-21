@@ -1942,6 +1942,33 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         }
     }
 
+    /// The side notch's spline geometry for a gauge,
+    /// in one place: the matte's notch below and the
+    /// ruler's length both derive from these numbers,
+    /// so the two can never drift apart (Jared,
+    /// 2026-12-21).
+    private func gaugeNotchOuterHalf(_ kind: GaugeKind) -> CGFloat {
+        kind == .grid ? 110 : 155
+    }
+
+    private func gaugeNotchInnerHalf(_ kind: GaugeKind) -> CGFloat {
+        kind == .grid ? 58 : 90
+    }
+
+    /// The ruler's length, derived from the notch
+    /// spline's edge distance rather than a hardcoded
+    /// fraction of the screen width (Jared,
+    /// 2026-12-21): the bump's flat run (2 x inner)
+    /// plus the ruler's own edge fade at each end -
+    /// the ticks reach full fade exactly where the
+    /// spline's shoulder starts to fall away, so the
+    /// gauge never spills off its background. (The
+    /// hardcoded 0.78-of-width focus ruler did: 306pt
+    /// of ruler against a 180pt flat run.)
+    private func gaugeRulerLength(_ kind: GaugeKind) -> CGFloat {
+        2 * (gaugeNotchInnerHalf(kind) + GaugeRuler.edgeFadeWidth)
+    }
+
     private func gaugeSetAuto(_ kind: GaugeKind, _ auto: Bool) {
         switch kind {
         case .exposure, .iso: camera.setManualExposureEnabled(!auto)
@@ -2180,15 +2207,13 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             // accounts for both).
             let aOffset = CGFloat((displayValue - range.lowerBound) / perNotch) * 5 + 36
             // The ruler is Jared's original zoom gauge
-            // rotated: its length is the same 0.54 of the
-            // width it spans (212pt on his phone) and its
-            // thickness the same 32, bars centred on the
-            // track axis as his were. Focus runs taller
-            // (Jared, 2026-12-21): its finer detents
-            // spread the range over 200pt of travel, and
-            // the longer ruler shows that travel - the
-            // notch's outer span (2 x 155) seats it.
-            let rulerLength = kind == .focus ? width * 0.78 : width * 0.54
+            // rotated: its thickness the same 32, bars
+            // centred on the track axis as his were. Its
+            // LENGTH is not a fraction of the screen -
+            // gaugeRulerLength derives it from the notch
+            // spline's own geometry, so the gauge always
+            // fits the bump that backs it.
+            let rulerLength = gaugeRulerLength(kind)
             ZStack {
                 GaugeRuler(
                     value: displayValue,
@@ -2626,6 +2651,21 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                         openGauge(.whiteBalance, pinned: true)
                     }
                 },
+                onWBDoubleTap: {
+                    // Double-tap: straight back to auto
+                    // white balance (Jared, 2026-12-21).
+                    // Through the animated switch when
+                    // the gauge is open, so the stream
+                    // travels to the A; a plain flip when
+                    // it is already closed.
+                    guard camera.manualWBEnabled else { return }
+                    if activeGauge == .whiteBalance {
+                        animateGaugeSwitch(.whiteBalance, toAuto: true)
+                        scheduleGaugeAutoClose()
+                    } else {
+                        camera.setManualWBEnabled(false)
+                    }
+                },
                 onFocusButtonTap: {
                     // Style 2's focus button: the white
                     // balance pattern mirrored - tapping
@@ -2644,6 +2684,18 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                             camera.setManualFocusEnabled(true)
                         }
                         openGauge(.focus, pinned: true)
+                    }
+                },
+                onFocusDoubleTap: {
+                    // Double-tap: straight back to
+                    // autofocus (Jared, 2026-12-21) -
+                    // the white balance pattern mirrored.
+                    guard camera.manualFocusEnabled else { return }
+                    if activeGauge == .focus {
+                        animateGaugeSwitch(.focus, toAuto: true)
+                        scheduleGaugeAutoClose()
+                    } else {
+                        camera.setManualFocusEnabled(false)
                     }
                 },
                 bottomSafeInset: bottomSafeInset,
@@ -2865,11 +2917,11 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 outerHalfWidth: (isGaugeBottomNotchWidthExpanded || isZoomNotchWidthExpanded) ? 155 : 20,
                 innerHalfWidth: (isGaugeBottomNotchWidthExpanded || isZoomNotchWidthExpanded) ? 90 : 5,
                 leftNotchDepth: isGaugeNotchDepthExpanded && !(controlLayout == 2 && lastGaugeKind == .focus) ? 48 : 0,
-                leftOuterHalfHeight: isGaugeNotchWidthExpanded && !(controlLayout == 2 && lastGaugeKind == .focus) ? (lastGaugeKind == .grid ? 110 : 155) : 20,
-                leftInnerHalfHeight: isGaugeNotchWidthExpanded && !(controlLayout == 2 && lastGaugeKind == .focus) ? (lastGaugeKind == .grid ? 58 : 90) : 5,
+                leftOuterHalfHeight: isGaugeNotchWidthExpanded && !(controlLayout == 2 && lastGaugeKind == .focus) ? gaugeNotchOuterHalf(lastGaugeKind) : 20,
+                leftInnerHalfHeight: isGaugeNotchWidthExpanded && !(controlLayout == 2 && lastGaugeKind == .focus) ? gaugeNotchInnerHalf(lastGaugeKind) : 5,
                 rightNotchDepth: isGaugeNotchDepthExpanded && controlLayout == 2 && lastGaugeKind == .focus ? 48 : 0,
-                rightOuterHalfHeight: isGaugeNotchWidthExpanded && controlLayout == 2 && lastGaugeKind == .focus ? 155 : 20,
-                rightInnerHalfHeight: isGaugeNotchWidthExpanded && controlLayout == 2 && lastGaugeKind == .focus ? 90 : 5
+                rightOuterHalfHeight: isGaugeNotchWidthExpanded && controlLayout == 2 && lastGaugeKind == .focus ? gaugeNotchOuterHalf(lastGaugeKind) : 20,
+                rightInnerHalfHeight: isGaugeNotchWidthExpanded && controlLayout == 2 && lastGaugeKind == .focus ? gaugeNotchInnerHalf(lastGaugeKind) : 5
             )
 
             viewFinderGuideOverlay(

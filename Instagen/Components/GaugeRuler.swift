@@ -46,7 +46,13 @@ struct GaugeRuler: View {
     private let normalLength: CGFloat = 11
     private let majorLength: CGFloat = 16
     private let indicatorLength: CGFloat = 22
-    private let fadeWidth: CGFloat = 24
+    /// The edge fade's width - also the allowance the
+    /// camera screen adds past the notch's flat run
+    /// when it derives the ruler's length from the
+    /// notch spline (CameraPreview.gaugeRulerLength),
+    /// so the two stay in step.
+    static let edgeFadeWidth: CGFloat = 24
+    private let fadeWidth: CGFloat = GaugeRuler.edgeFadeWidth
 
     private let normalWhite: CGFloat = 0.294       // #4B4B4B
     private let accentWhite: CGFloat = 185.0 / 255 // #B9B9B9

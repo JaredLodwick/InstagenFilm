@@ -68,10 +68,17 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
     // owns the behaviour: enable manual WB if needed and
     // pop the temperature gauge open).
     var onWBButtonTap: () -> Void
+    // Style 2 white balance button double-tap
+    // (CameraScreen owns the behaviour: straight back
+    // to auto white balance).
+    var onWBDoubleTap: () -> Void
     // Style 2 focus button tap (CameraScreen owns the
     // behaviour: enable manual focus if needed and pop
     // the focus gauge open on the right edge).
     var onFocusButtonTap: () -> Void
+    // Style 2 focus button double-tap (CameraScreen
+    // owns the behaviour: straight back to autofocus).
+    var onFocusDoubleTap: () -> Void
     var bottomSafeInset: CGFloat
 
     @Binding var isZoomSliderExpanded: Bool
@@ -503,18 +510,13 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
     /// closed, the label reads the temperature
     /// ("5600K") in the house orange (the stock
     /// picker's amber - Jared, 2026-12-21), and tapping
-    /// again reopens the gauge. The Auto option stays
-    /// inside the gauge as its A detent, as before
+    /// again reopens the gauge. Double-tapping the
+    /// button switches straight back to Auto; the
+    /// gauge's A detent remains the other way back
     /// (Jared, 2026-12-21).
     @ViewBuilder
     private var footerWBButton: some View {
-        Button {
-            let generator = UIImpactFeedbackGenerator(style: .medium)
-            generator.prepare()
-            generator.impactOccurred()
-            onWBButtonTap()
-        } label: {
-            Group {
+        Group {
                 if #available(iOS 18.0, *) {
                     GlassContainer(in: Circle(), level: .clear) {
                         Text(wbButtonLabel)
@@ -542,8 +544,26 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
                     parameters: footerStrokeParams
                 )
             }
+        // Tap gestures, not a Button: the button needs
+        // a double-tap of its own (straight back to
+        // Auto - Jared, 2026-12-21), and a Button's
+        // action would fire on the pair's first tap.
+        // With both counts registered, SwiftUI holds
+        // the single tap until the double has had its
+        // chance.
+        .onTapGesture(count: 2) {
+            let generator = UIImpactFeedbackGenerator(style: .medium)
+            generator.prepare()
+            generator.impactOccurred()
+            onWBDoubleTap()
         }
-        .buttonStyle(.plain)
+        .onTapGesture(count: 1) {
+            let generator = UIImpactFeedbackGenerator(style: .medium)
+            generator.prepare()
+            generator.impactOccurred()
+            onWBButtonTap()
+        }
+        .accessibilityAddTraits(.isButton)
         .accessibilityLabel(camera.manualWBEnabled ? "White balance \(wbButtonLabel)" : "Auto white balance")
         .frame(width: 46, height: 46)
         .contentShape(Rectangle())
@@ -563,19 +583,13 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
     /// orange once manual. Tapping engages manual focus
     /// and pops the focus gauge open on the viewfinder's
     /// RIGHT edge (the wiring is CameraScreen's - see
-    /// onFocusButtonTap); the gauge's A detent is the
-    /// way back to autofocus, and tapping the button
-    /// while the gauge is open closes it (Jared,
-    /// 2026-12-21).
+    /// onFocusButtonTap); the gauge's A detent - or a
+    /// double-tap on this button - is the way back to
+    /// autofocus, and tapping the button while the
+    /// gauge is open closes it (Jared, 2026-12-21).
     @ViewBuilder
     private var footerFocusButton: some View {
-        Button {
-            let generator = UIImpactFeedbackGenerator(style: .medium)
-            generator.prepare()
-            generator.impactOccurred()
-            onFocusButtonTap()
-        } label: {
-            Group {
+        Group {
                 if #available(iOS 18.0, *) {
                     GlassContainer(in: Circle(), level: .clear) {
                         Text(camera.manualFocusEnabled ? "M" : "AF")
@@ -602,8 +616,23 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
                     diameter: 48,
                     parameters: footerStrokeParams)
             }
+        // Tap gestures, not a Button - the white
+        // balance button's pattern: a double-tap
+        // (straight back to autofocus) needs the pair
+        // registered together so the single tap waits.
+        .onTapGesture(count: 2) {
+            let generator = UIImpactFeedbackGenerator(style: .medium)
+            generator.prepare()
+            generator.impactOccurred()
+            onFocusDoubleTap()
         }
-        .buttonStyle(.plain)
+        .onTapGesture(count: 1) {
+            let generator = UIImpactFeedbackGenerator(style: .medium)
+            generator.prepare()
+            generator.impactOccurred()
+            onFocusButtonTap()
+        }
+        .accessibilityAddTraits(.isButton)
         .accessibilityLabel(camera.manualFocusEnabled ? "Manual focus" : "Autofocus")
         .frame(width: 46, height: 46)
         .contentShape(Rectangle())
