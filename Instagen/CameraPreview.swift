@@ -1155,6 +1155,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                         .foregroundStyle(.primary)
                         .opacity(captureGrid == 0 ? 0.5 : 1)
                         .frame(width: 44, height: 44)
+                        .rotationEffect(rotationAngle)
+                        .animation(.easeInOut, value: rotationAngle)
                 }
                 .frame(width: 44, height: 44)
                 .contentShape(Circle())
@@ -1206,6 +1208,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                         .symbolRenderingMode(.hierarchical)
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(printPreviewEnabled ? .black : .primary)
+                        .rotationEffect(rotationAngle)
+                        .animation(.easeInOut, value: rotationAngle)
                 }
                 .accessibilityLabel(printPreviewEnabled ? "Print preview on" : "Print preview off")
                 // Zoom / lens selection: a multi-select,
@@ -1232,6 +1236,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                         .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(.primary)
                         .frame(width: 44, height: 44)
+                        .rotationEffect(rotationAngle)
+                        .animation(.easeInOut, value: rotationAngle)
                 }
                 .frame(width: 44, height: 44)
                 .contentShape(Circle())
@@ -1976,6 +1982,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     .foregroundStyle(.primary)
                     .opacity(lit ? 1 : 0.5)
                     .frame(width: 44, height: 44)
+                    .rotationEffect(rotationAngle)
+                    .animation(.easeInOut, value: rotationAngle)
             } else {
                 Image(systemName: systemImage)
                     .symbolRenderingMode(.hierarchical)
@@ -1983,6 +1991,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     .foregroundStyle(.primary)
                     .opacity(lit ? 1 : 0.5)
                     .frame(width: 44, height: 44)
+                    .rotationEffect(rotationAngle)
+                    .animation(.easeInOut, value: rotationAngle)
             }
         }
         .frame(width: 44, height: 44)
@@ -2297,6 +2307,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                                       cornerRadius: histogramExpanded ? 6 : 22)
                             .frame(width: histogramExpanded ? 118 : 44,
                                    height: histogramExpanded ? 38 : 44)
+                            .rotationEffect(rotationAngle)
+                            .animation(.easeInOut, value: rotationAngle)
                     }
                     .buttonStyle(.plain)
                     .onAppear { camera.setHistogramEnabled(true) }
