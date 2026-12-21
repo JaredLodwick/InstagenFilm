@@ -365,6 +365,10 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     @State private var activeGauge: GaugeKind? = nil
     @State private var lastGaugeKind: GaugeKind = .grid
     @State private var gaugePinned = false
+    // TEMP gauge debug readout state (diagnostic round,
+    // 2026-12-20) - remove with the Gauge log lines.
+    @State private var gaugeDebugEvents: [String] = []
+    @State private var gaugeDebugT0 = Date()
     @State private var gaugeFeedback = UISelectionFeedbackGenerator()
     // The snap-over pop: a small impact when a scrub
     // crosses between the Auto detent and the manual
@@ -531,7 +535,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 }
                 openRoll()
             }, onTap: {
-                if gaugePinned { AppLogger.shared.log(.info, "Gauge", "viewfinder tap closer"); closeGauge() }
+                if gaugePinned { closeGauge(reason: "viewfinder-tap") }
                 if isZoomSliderExpanded {
                     zoomCloseTimer?.cancel()
                     zoomCloseTimer = nil
@@ -540,7 +544,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     }
                 }
             }, onFocusTap: { devicePoint, viewPoint in
-                if gaugePinned { AppLogger.shared.log(.info, "Gauge", "focus tap closer"); closeGauge() }
+                if gaugePinned { closeGauge(reason: "focus-tap") }
                 // A fresh tap releases a lock before re-aiming.
                 if camera.focusExposureLocked {
                     camera.unlockFocusAndExposure()
@@ -642,8 +646,21 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             // everything; the manual state follows it.
             camera.resetManualControls()
             AppLogger.shared.log(.info, "Gauge", "activeCameraID change teardown")
-            activeGauge = nil
-            gaugePinned = false
+            // The lens menu causes back-to-back camera
+            // switches itself (the legacy path picks lenses
+            // by switching inputs) - it must survive its own
+            // picks, or it blinks shut and reopens on every
+            // change (Jared, 2026-12-20). It still tears
+            // down when the new camera cannot serve it: a
+            // flip to the front camera, or a single-lens
+            // device.
+            if activeGauge == .lens, !camera.isUsingFrontCamera, camera.lensOptionCount > 1 {
+                gaugeDebug("TEARDOWN SKIPPED (lens pick)")
+            } else {
+                gaugeDebug("TEARDOWN")
+                activeGauge = nil
+                gaugePinned = false
+            }
             reticlePoint = nil
             reticleLocked = false
         }
@@ -1115,8 +1132,17 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
 
     // MARK: - Gauge plumbing
 
+    // TEMP: append a line to the on-screen gauge debug
+    // readout (and mirror it to the log).
+    private func gaugeDebug(_ event: String) {
+        let t = Date().timeIntervalSince(gaugeDebugT0)
+        gaugeDebugEvents.append(String(format: "%.1f %@", t, event))
+        if gaugeDebugEvents.count > 4 { gaugeDebugEvents.removeFirst(gaugeDebugEvents.count - 4) }
+    }
+
     private func openGauge(_ kind: GaugeKind, pinned: Bool) {
         AppLogger.shared.log(.info, "Gauge", "open \(kind) pinned=\(pinned)")
+        gaugeDebug("OPEN \(kind) pinned=\(pinned)")
         if kind == .lens { gaugeLensSelection = camera.currentLensIndex }
         lastGaugeKind = kind
         gaugePinned = pinned
@@ -1148,7 +1174,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 scheduleGaugeAutoClose()
                 return
             }
-            closeGauge()
+            closeGauge(reason: "deadline")
         }
     }
 
@@ -1180,8 +1206,9 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         return min(range.upperBound, max(floor, resolved))
     }
 
-    private func closeGauge() {
-        AppLogger.shared.log(.info, "Gauge", "closeGauge kind=\(String(describing: activeGauge)) pinned=\(gaugePinned) dragCaptured=\(gaugeDragCaptured)")
+    private func closeGauge(reason: String = "unspecified") {
+        AppLogger.shared.log(.info, "Gauge", "closeGauge reason=\(reason) kind=\(String(describing: activeGauge)) pinned=\(gaugePinned) dragCaptured=\(gaugeDragCaptured)")
+        gaugeDebug("CLOSE \(reason)")
         gaugeCloseToken = UUID()
         let token = gaugeCloseToken
         gaugeMomentumValue = nil
@@ -1391,6 +1418,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             if scrubbed != gaugeLensSelection {
                 gaugeLensSelection = scrubbed
                 camera.selectLens(at: scrubbed)
+                gaugeDebug("SELECT \(lensOptionLabel(scrubbed)) (scrub)")
                 gaugeFeedback.selectionChanged()
                 gaugeFeedback.prepare()
             }
@@ -1756,11 +1784,11 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             .animation(.spring(response: 0.25, dampingFraction: 0.8), value: gaugeLensSelection)
             .onTapGesture {
                 if gaugePinned {
-                    // Select and let it show - the idle
-                    // auto-close takes the gauge two
-                    // seconds after the tap.
+                    // Select; a pinned menu stays until it
+                    // is dismissed.
                     gaugeLensSelection = index
                     camera.selectLens(at: index)
+                    gaugeDebug("SELECT \(lensOptionLabel(index)) (tap)")
                     gaugeFeedback.selectionChanged()
                     gaugeFeedback.prepare()
                     scheduleGaugeAutoClose()
@@ -2348,6 +2376,25 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             // left-edge notch.
             if let kind = activeGauge {
                 gaugeContents(kind: kind, width: width, viewFinderTop: viewFinderTop, viewFinderHeight: viewFinderHeight)
+            }
+
+            // TEMP gauge debug readout (diagnostic round,
+            // 2026-12-20): the last few gauge events, so the
+            // closer can be read off the screen. Remove with
+            // the Gauge log lines.
+            if !gaugeDebugEvents.isEmpty {
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(Array(gaugeDebugEvents.enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(.yellow)
+                    }
+                }
+                .padding(4)
+                .background(.black.opacity(0.55))
+                .position(x: 120, y: viewFinderTop + 46)
+                .zIndex(50)
+                .allowsHitTesting(false)
             }
 
             previewControlsOverlay(
