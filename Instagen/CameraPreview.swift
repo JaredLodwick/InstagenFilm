@@ -534,9 +534,10 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
 
     /// Live histogram in the viewfinder: the raw feed's RGB
     /// distribution (not the print preview's) - the exposure
-    /// readout for the manual controls. Persisted like the
-    /// grid.
-    @AppStorage("settings.liveHistogram") private var liveHistogram = false
+    /// readout for the manual controls. The feed is always
+    /// on (Jared, 2026-12-20); this persists only whether
+    /// the toolbar control sits expanded or collapsed.
+    @AppStorage("settings.liveHistogram") private var histogramExpanded = false
     // (The film.printPreviewGrain AppStorage went with the
     // GRAIN toggle, Dec 16, 2026: preview grain is always on.)
     @StateObject private var previewController = FilmPreviewController()
@@ -2161,49 +2162,38 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                         .frame(height: 44)
                     }
                     .transition(.opacity)
-                } else if liveHistogram {
+                } else {
                     // The live histogram, centred in the
-                    // toolbar row so it aligns vertically
-                    // with the flash and settings buttons
-                    // (Jared, 2026-12-19). It yields the
-                    // centre slot to the status pill above.
-                    // Tapping it collapses it into the chart
-                    // button below. Its appear/disappear
-                    // drives the engine's frame delivery, so
-                    // a collapsed histogram costs nothing.
+                    // toolbar row (Jared, 2026-12-19) and on
+                    // at all times (2026-12-20): collapsed,
+                    // the histogram itself fills the round
+                    // toolbar button; a tap springs it open
+                    // to the full plate, a tap springs it
+                    // shut. One control, two sizes - the
+                    // frame and the corner radius morph
+                    // together, so the bars rescale through
+                    // the move. It yields the centre slot to
+                    // the status pill above. Appearing
+                    // enables the engine's feed; nothing
+                    // disables it again.
                     Button {
                         let generator = UIImpactFeedbackGenerator(style: .medium)
                         generator.prepare()
                         generator.impactOccurred()
-                        liveHistogram = false
+                        withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                            histogramExpanded.toggle()
+                        }
                     } label: {
                         HistogramView(red: camera.histogramRed,
                                       green: camera.histogramGreen,
-                                      blue: camera.histogramBlue)
-                            .frame(width: 118, height: 38)
+                                      blue: camera.histogramBlue,
+                                      cornerRadius: histogramExpanded ? 6 : 22)
+                            .frame(width: histogramExpanded ? 118 : 44,
+                                   height: histogramExpanded ? 38 : 44)
                     }
                     .buttonStyle(.plain)
                     .onAppear { camera.setHistogramEnabled(true) }
-                    .onDisappear { camera.setHistogramEnabled(false) }
-                    .accessibilityLabel("Live histogram - tap to collapse")
-                } else {
-                    // The histogram, collapsed: tap to open
-                    // it (it then sits here, in the toolbar's
-                    // centre). Same glass circle as the other
-                    // toolbar buttons.
-                    GlassCircleButton(size: 44) {
-                        let generator = UIImpactFeedbackGenerator(style: .medium)
-                        generator.prepare()
-                        generator.impactOccurred()
-                        liveHistogram = true
-                    } label: {
-                        Image(systemName: "chart.bar.xaxis")
-                            .symbolRenderingMode(.hierarchical)
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .opacity(0.5)
-                    }
-                    .accessibilityLabel("Show live histogram")
+                    .accessibilityLabel(histogramExpanded ? "Live histogram - tap to collapse" : "Live histogram - tap to expand")
                 }
 
 

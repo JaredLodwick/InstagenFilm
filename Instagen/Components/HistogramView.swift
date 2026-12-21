@@ -14,6 +14,11 @@ struct HistogramView: View {
     let red: [Float]
     let green: [Float]
     let blue: [Float]
+    /// The plate's corner radius: 6 on the expanded
+    /// plate; the collapsed toolbar button passes its
+    /// full half-width, which rounds the plate into the
+    /// circle the histogram fills.
+    var cornerRadius: CGFloat = 6
 
     var body: some View {
         Canvas { context, size in
@@ -22,9 +27,9 @@ struct HistogramView: View {
             drawChannel(context: context, size: size, bins: red, color: .red)
         }
         .background(Color.black.opacity(0.45))
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .stroke(Color.white.opacity(0.18), lineWidth: 0.6))
     }
 
