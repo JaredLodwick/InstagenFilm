@@ -1369,6 +1369,52 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
 
     private func openGauge(_ kind: GaugeKind, pinned: Bool) {
         if kind == .lens { gaugeLensSelection = camera.currentLensIndex }
+        // Any open supersedes a close still in flight
+        // (and vice versa): one shared sequencing token,
+        // so stale steps from the previous transition
+        // can never land on top of this one.
+        gaugeCloseToken = UUID()
+        let token = gaugeCloseToken
+        if let current = activeGauge, current != kind {
+            // Direct switch from another open gauge:
+            // close first, THEN open - never both at
+            // once (Jared's video, 2026-12-21: tapping
+            // back and forth between the white balance
+            // and focus gauges ghosted both rulers on
+            // screen at once and ran both edge notches
+            // together, everything sliding around). The
+            // old contents fade, the notch collapses on
+            // the OLD side (lastGaugeKind still names
+            // it), and only once it has landed does the
+            // side flip and the new gauge grow. Rapid
+            // back-and-forth taps just restart the
+            // sequence; the token drops every stale step.
+            stopGaugeMomentum()
+            stopDiscreteMomentum()
+            gaugeMomentumValue = nil
+            gaugeScrubValue = nil
+            gaugePinned = false
+            withAnimation(.easeOut(duration: 0.1)) {
+                gaugeContentsOpacity = 0
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.11) {
+                guard gaugeCloseToken == token else { return }
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                    activeGauge = nil
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.19) {
+                    guard gaugeCloseToken == token else { return }
+                    lastGaugeKind = kind
+                    gaugePinned = pinned
+                    gaugeContentsOpacity = 1
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                        activeGauge = kind
+                    }
+                    scheduleGaugeAutoClose()
+                }
+            }
+            return
+        }
         lastGaugeKind = kind
         gaugePinned = pinned
         gaugeContentsOpacity = 1
