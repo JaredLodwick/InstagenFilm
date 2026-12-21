@@ -1491,16 +1491,19 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// rebuilt (Jared, 2026-12-21), so the position
     /// math, the rubber band, the live selection and
     /// the settle are the notch stream's, unchanged.
-    /// Dragging right moves the stream right and walks
-    /// toward the longer lenses, exactly as dragging
-    /// down did on the left edge.
+    /// The row runs ascending (0.5x left, longest
+    /// right - Jared, 2026-12-21), the mirror of the
+    /// vertical stream's order, so the translation is
+    /// fed negated: the cells still track the finger
+    /// 1:1, dragging left walks toward the longer
+    /// lenses, right toward the shorter.
     private func scrubHorizontalLens(translationWidth: CGFloat) {
         guard translationWidth.isFinite else { return }
         gaugeLastDragActivity = Date()
         scheduleGaugeAutoClose()
         let count = camera.lensOptionCount
         guard count > 0 else { return }
-        let position = discreteScrubPosition(start: gaugeDragStartLens, count: count, translationHeight: translationWidth)
+        let position = discreteScrubPosition(start: gaugeDragStartLens, count: count, translationHeight: -translationWidth)
         gaugeDiscretePosition = position
         applyDiscreteSelection(.lens, min(count - 1, max(0, Int(position.rounded()))))
     }
@@ -1515,7 +1518,9 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         gaugeScrubValue = nil
         if let position = gaugeDiscretePosition {
             let count = max(camera.lensOptionCount, 1)
-            let projected = position + Double(velocityX / gaugeDiscretePitch) / 3
+            // Ascending row: the flick projects in the
+            // flipped direction, like the scrub.
+            let projected = position - Double(velocityX / gaugeDiscretePitch) / 3
             let target = min(count - 1, max(0, Int(projected.rounded())))
             applyDiscreteSelection(.lens, target)
             settleDiscreteStream(to: target)
@@ -2297,13 +2302,14 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// 2026-12-21). The cells ride the matte's bottom
     /// notch (24pt up from the viewfinder's bottom
     /// edge, mirroring the column's 24pt in from the
-    /// left), the stream runs through the horizontal
-    /// centre with the same (position - index) offset
-    /// the vertical stream uses - so the longer lenses
-    /// sit to the left, as they sat above on the edge -
-    /// and the readout label floats above the row at
-    /// the same 36pt gap the vertical label keeps from
-    /// its column.
+    /// left), and the stream runs through the
+    /// horizontal centre ASCENDING - 0.5x on the left,
+    /// the longest lens on the right (Jared,
+    /// 2026-12-21) - the mirror of the vertical
+    /// stream's offset, with the scrub negated to
+    /// match (see scrubHorizontalLens). No readout
+    /// label above the row: the cells carry their own
+    /// labels (Jared, 2026-12-21).
     @ViewBuilder
     private func horizontalLensContents(width: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat) -> some View {
         let position = discreteDisplayPosition(.lens)
@@ -2311,7 +2317,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         let rowY = viewFinderTop + viewFinderHeight - 24
         ZStack {
             ForEach(lensOptions.indices, id: \.self) { index in
-                let x = centerX + (CGFloat(position) - CGFloat(index)) * gaugeDiscretePitch
+                let x = centerX + (CGFloat(index) - CGFloat(position)) * gaugeDiscretePitch
                 lensGaugeCell(index: index)
                     .position(x: x, y: rowY)
                     .opacity(discreteCellFade(distance: abs(x - centerX)))
@@ -2322,17 +2328,6 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         .allowsHitTesting(gaugePinned)
         .opacity(gaugeContentsOpacity)
         .transition(.opacity)
-
-        Text(gaugeLabel(.lens))
-            .font(.system(size: 16, weight: .bold, design: .rounded))
-            .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.45), radius: 3, x: 0, y: 1)
-            .frame(width: 180, alignment: .center)
-            .position(x: centerX, y: rowY - 47)
-            .zIndex(6)
-            .allowsHitTesting(false)
-            .opacity(gaugeContentsOpacity)
-            .transition(.opacity)
     }
 
     // The PRINT PREVIEW badge that used to pin to the
