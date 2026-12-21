@@ -552,7 +552,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// the toolbar control sits expanded or collapsed.
     @AppStorage("settings.liveHistogram") private var histogramExpanded = false
     // (The film.printPreviewGrain AppStorage went with the
-    // GRAIN toggle, Dec 16, 2026: preview grain is always on.)
+    // GRAIN toggle, Dec 16, 2026. Preview grain itself was
+    // switched off Dec 21, 2026 - see the onAppear below.)
     @StateObject private var previewController = FilmPreviewController()
     @Environment(\.scenePhase) private var scenePhase
 
@@ -785,10 +786,11 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         .onAppear {
             previewController.update(stock: camera.loadedStockID.stock,
                                      overrides: nil)
-            // Preview grain is simply on (the GRAIN toggle was
-            // removed Dec 16, 2026 - Jared: leave it on by
-            // default, no button).
-            previewController.setGrainEnabled(true)
+            // Preview grain is OFF (Jared, 2026-12-21): the
+            // per-frame noise read as digital crunch over
+            // the colour. The preview shows colour, contrast
+            // and key; the print brings the grain.
+            previewController.setGrainEnabled(false)
             if printPreviewEnabled {
                 previewController.setEnabled(true, session: camera.session)
             }

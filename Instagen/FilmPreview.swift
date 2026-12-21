@@ -14,11 +14,11 @@
 //  running on the camera's processed preview feed instead of the
 //  ProRAW negative. Development never reads anything from here.
 //
-//  Pipeline (per frame, one command buffer, <= 960 px long edge):
+//  Pipeline (per frame, one command buffer, <= 720 px long edge):
 //    previewLinearize   the processed feed (sRGB) decoded to linear
 //    previewHalationExtract + blurH/blurV   the halation map
 //    previewNegative    pointwise clean-develop density
-//    previewPrint       the real paper H&D + optional preview grain
+//    previewPrint       the real paper H&D (preview grain off, below)
 //    previewDisplay     aspect-fill presentation into the drawable
 //  Every ~200 ms a previewStats pass (64x64 grid samples of the
 //  feed) feeds the CPU solver below: preview metering (the
@@ -30,9 +30,13 @@
 //  What the preview can and cannot promise is written down in
 //  PREVIEW-NOTES.md (workspace/instagen-film/). The short version:
 //  colour, contrast, key and cast track the print closely;
-//  highlight headroom does not exist in the processed feed, and
-//  the grain is a reduced-strength mood texture, not the crystal
-//  grain.
+//  highlight headroom does not exist in the processed feed.
+//  The preview carries NO grain (Jared, 2026-12-21): the old
+//  per-frame Gaussian mood texture read as digital crunch -
+//  it re-drew every frame and speckled the colour - while the
+//  print's grain is a fixed crystal pattern no pointwise
+//  preview can reproduce anyway. The preview's job is colour,
+//  contrast and key; grain belongs to the print.
 //
 
 import Foundation
@@ -522,11 +526,14 @@ private final class PreviewGPURenderer {
     }
 
     /// Preview processing size for a feed frame: the feed's own
-    /// size scaled so the long edge is at most 960 px.
+    /// size scaled so the long edge is at most 720 px (was 960
+    /// until 2026-12-21 - the smaller buffer roughly halves the
+    /// per-frame GPU work, and the display pass upsamples it
+    /// smoothly; Jared's frame-rate ask).
     static func previewSize(inputWidth: Int, inputHeight: Int) -> (width: Int, height: Int) {
         let longEdge = max(inputWidth, inputHeight)
-        guard longEdge > 960 else { return (inputWidth, inputHeight) }
-        let scale = 960.0 / Double(longEdge)
+        guard longEdge > 720 else { return (inputWidth, inputHeight) }
+        let scale = 720.0 / Double(longEdge)
         return (max(2, Int((Double(inputWidth) * scale).rounded())),
                 max(2, Int((Double(inputHeight) * scale).rounded())))
     }
@@ -703,7 +710,7 @@ public final class FilmPreviewController: NSObject, ObservableObject, MTKViewDel
     private var userSetContrast = false
     private var factors = PreviewPrintFactors()
     private var meteringFactor: Float = 1
-    private var grainEnabled = true
+    private var grainEnabled = false
     private var previewEnabled = false
     private var previewPaused = false
     private var solveInFlight = false
