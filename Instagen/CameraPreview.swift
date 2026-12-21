@@ -382,6 +382,13 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     @State private var gaugeDragStartValue = 0.0
     @State private var gaugeDragStartAuto = true
     @State private var gaugeDragCaptured = false
+    /// When the active drag last moved. The auto-close
+    /// deadline trusts a captured drag only while this is
+    /// fresh - a drag whose end event was swallowed (the
+    /// 5x constituent switch rebuilds the view mid-drag)
+    /// would otherwise hold the menu open forever
+    /// (Jared, 2026-12-20).
+    @State private var gaugeLastDragActivity = Date()
     @State private var gaugeLastNotch = Int.min
     // The live scrubbed value of a slider gauge, in ruler
     // units; nil while the scrub sits in the Auto step (or
@@ -531,7 +538,11 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 }
                 openRoll()
             }, onTap: {
-                if gaugePinned { closeGauge() }
+                // A viewfinder tap dismisses an open gauge -
+                // pinned ones by design, and any other open
+                // gauge once its drag has gone quiet, so a
+                // wedged-open menu always has a way out.
+                if activeGauge != nil && Date().timeIntervalSince(gaugeLastDragActivity) > 0.5 { closeGauge() }
                 if isZoomSliderExpanded {
                     zoomCloseTimer?.cancel()
                     zoomCloseTimer = nil
@@ -641,6 +652,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             // A camera switch resets the device to auto
             // everything; the manual state follows it.
             camera.resetManualControls()
+            AppLogger.shared.log(.info, "Gauge", "activeCameraID teardown, gauge=\(String(describing: activeGauge))")
             // The lens menu causes back-to-back camera
             // switches itself (the legacy path picks lenses
             // by switching inputs) - it must survive its own
@@ -1125,6 +1137,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // MARK: - Gauge plumbing
 
     private func openGauge(_ kind: GaugeKind, pinned: Bool) {
+        AppLogger.shared.log(.info, "Gauge", "open \(kind) pinned=\(pinned)")
         if kind == .lens { gaugeLensSelection = camera.currentLensIndex }
         lastGaugeKind = kind
         gaugePinned = pinned
@@ -1151,10 +1164,17 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         gaugeCloseToken = token
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
             guard gaugeCloseToken == token, activeGauge != nil, !gaugePinned else { return }
-            if gaugeDragCaptured {
+            // A captured drag defers the close only while
+            // it is actually moving - a drag whose end was
+            // swallowed leaves the flag set, and deferring
+            // on it forever wedged the menu open (Jared,
+            // 2026-12-20, landing on 5x after a long scrub).
+            if gaugeDragCaptured && Date().timeIntervalSince(gaugeLastDragActivity) < 4 {
+                AppLogger.shared.log(.info, "Gauge", "deadline deferred (live drag)")
                 scheduleGaugeAutoClose()
                 return
             }
+            AppLogger.shared.log(.info, "Gauge", "deadline closing kind=\(String(describing: activeGauge)) captured=\(gaugeDragCaptured)")
             closeGauge()
         }
     }
@@ -1188,6 +1208,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     }
 
     private func closeGauge() {
+        AppLogger.shared.log(.info, "Gauge", "closeGauge kind=\(String(describing: activeGauge)) pinned=\(gaugePinned) captured=\(gaugeDragCaptured)")
         gaugeCloseToken = UUID()
         let token = gaugeCloseToken
         gaugeMomentumValue = nil
@@ -1226,6 +1247,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         gaugeDragStartAuto = gaugeIsAuto(kind)
         gaugeLastNotch = notchIndex(kind, gaugeDragStartValue)
         gaugeDragCaptured = true
+        gaugeLastDragActivity = Date()
         gaugeFeedback.prepare()
         gaugePopFeedback.prepare()
     }
@@ -1365,6 +1387,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// range minimum.
     private func scrubGauge(_ kind: GaugeKind, translationHeight: CGFloat) {
         guard translationHeight.isFinite else { return }
+        gaugeLastDragActivity = Date()
         // Any scrub movement is an interaction - the
         // idle auto-close re-arms.
         scheduleGaugeAutoClose()
