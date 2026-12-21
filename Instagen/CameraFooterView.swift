@@ -215,144 +215,144 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
                     Group {
                         ZStack {
                             if let thumb = rollThumbnail {
-                                ZStack {
-                    Button(action: {
-                                        AppLogger.shared.log(.info, "Camera", "Roll thumbnail tapped")
-                                        let generator = UIImpactFeedbackGenerator(style: .medium)
-                                        generator.prepare()
-                                        generator.impactOccurred()
-                                        openRoll()
-                                    }) {
-                                        ZStack {
-                                            Image(uiImage: thumb)
-                                                .resizable()
-                                                .scaledToFill()
-                                                .frame(width: 44, height: 44)
-                                                .clipShape(Circle())
-                                                .rotationEffect(rotationAngle)
+                                Button(action: {
+                                    AppLogger.shared.log(.info, "Camera", "Roll thumbnail tapped")
+                                    let generator = UIImpactFeedbackGenerator(style: .medium)
+                                    generator.prepare()
+                                    generator.impactOccurred()
+                                    openRoll()
+                                }) {
+                                    ZStack {
+                                        Image(uiImage: thumb)
+                                            .resizable()
+                                            .scaledToFill()
+                                            .frame(width: 44, height: 44)
+                                            .clipShape(Circle())
+                                            .rotationEffect(rotationAngle)
 
+                                        LiquidMetalStroke(
+                                            diameter: 48,
+                                            parameters: footerStrokeParams
+                                        )
+                                    }
+                                    .accessibilityLabel("Open Film Roll")
+                                }
+                                // Visual size remains 46x46 inside, but the tappable area is increased:
+                                .frame(width: 48, height: 48, alignment: .center)
+                                .contentShape(Rectangle())
+                                .frame(width: 56, height: 56, alignment: .center)
+                            } else {
+                                Button(action: {
+                                    AppLogger.shared.log(.info, "Camera", "Roll thumbnail tapped")
+                                    let generator = UIImpactFeedbackGenerator(style: .medium)
+                                    generator.prepare()
+                                    generator.impactOccurred()
+                                    openRoll()
+                                }) {
+                                    Circle()
+                                        .fill(Color.black.opacity(0.3))
+                                        .frame(width: 46, height: 46)
+                                        .overlay {
                                             LiquidMetalStroke(
                                                 diameter: 48,
                                                 parameters: footerStrokeParams
                                             )
                                         }
-                                        .accessibilityLabel("Open Film Roll")
-                                    }
-                                    // Visual size remains 46x46 inside, but the tappable area is increased:
-                                    .frame(width: 48, height: 48, alignment: .center)
-                                    .contentShape(Rectangle())
-                                    .frame(width: 56, height: 56, alignment: .center)
-                                } else {
-                                    Button(action: {
-                                        AppLogger.shared.log(.info, "Camera", "Roll thumbnail tapped")
-                                        let generator = UIImpactFeedbackGenerator(style: .medium)
-                                        generator.prepare()
-                                        generator.impactOccurred()
-                                        openRoll()
-                                    }) {
-                                        Circle()
-                                            .fill(Color.black.opacity(0.3))
-                                            .frame(width: 46, height: 46)
-                                            .overlay {
-                                                LiquidMetalStroke(
-                                                    diameter: 48,
-                                                    parameters: footerStrokeParams
-                                                )
-                                            }
-                                    }
-                                    .accessibilityLabel("Open Film Roll")
-                                    .frame(width: 56, height: 56, alignment: .center)
-                                    .contentShape(Rectangle())
                                 }
+                                .accessibilityLabel("Open Film Roll")
+                                .frame(width: 56, height: 56, alignment: .center)
+                                .contentShape(Rectangle())
+                            }
 
-                                if isDeveloping {
-                                    TimelineView(.animation(minimumInterval: 0.1)) { timeline in
-                                        let phase = CGFloat(timeline.date.timeIntervalSinceReferenceDate
-                                            .truncatingRemainder(dividingBy: 5.0) / 5.0)
-                                        let t = (sin(phase * 2 * .pi - .pi / 2) + 1) / 2
-                                        let sparkle = 0.45 * t
+                            if isDeveloping {
+                                TimelineView(.animation(minimumInterval: 0.1)) { timeline in
+                                    let phase = CGFloat(timeline.date.timeIntervalSinceReferenceDate
+                                        .truncatingRemainder(dividingBy: 5.0) / 5.0)
+                                    let t = (sin(phase * 2 * .pi - .pi / 2) + 1) / 2
+                                    let sparkle = 0.45 * t
 
-                                        Circle()
-                                            .intelligenceStroke(
-                                                strokeWidth: 1.0, blurRadius: 0.0, isInside: true,
-                                                segmentLength: 1.0, extraBlur: 30.0,
-                                                loopDuration: 2.03,
-                                                taperWidth: 0.5, glowIntensity: 5.0,
-                                                waveAmplitude: 0.0, waveSpeed: 0.0, waveFrequency: 1.0,
-                                                symmetricTaper: true, colorSpread: 0.11, coreBlur: 0.0,
-                                                glareIntensity: 0.47, glareSize: 0.47,
-                                                bloomTightness: 1.0, sparkleAmount: sparkle,
-                                                breathingMode: true, shimmerPoints: 2,
-                                                breathingSpeed: 2.0, breathingMin: 0.25, breathingMax: 1.0
-                                            )
-                                            .frame(width: 48, height: 48)
-                                    }
-                                    .transition(.opacity)
-                                    .allowsHitTesting(false)
+                                    Circle()
+                                        .intelligenceStroke(
+                                            strokeWidth: 1.0, blurRadius: 0.0, isInside: true,
+                                            segmentLength: 1.0, extraBlur: 30.0,
+                                            loopDuration: 2.03,
+                                            taperWidth: 0.5, glowIntensity: 5.0,
+                                            waveAmplitude: 0.0, waveSpeed: 0.0, waveFrequency: 1.0,
+                                            symmetricTaper: true, colorSpread: 0.11, coreBlur: 0.0,
+                                            glareIntensity: 0.47, glareSize: 0.47,
+                                            bloomTightness: 1.0, sparkleAmount: sparkle,
+                                            breathingMode: true, shimmerPoints: 2,
+                                            breathingSpeed: 2.0, breathingMin: 0.25, breathingMax: 1.0
+                                        )
+                                        .frame(width: 48, height: 48)
                                 }
+                                .transition(.opacity)
+                                .allowsHitTesting(false)
                             }
                         }
-                        .frame(width: 56, height: 56)
-                        .contentShape(Rectangle())
-                        .offset(x: shouldHideAccessoryButtons ? -80 : 0)
-                        .opacity(shouldHideAccessoryButtons ? 0 : 1)
-                        .allowsHitTesting(!shouldHideAccessoryButtons)
-                        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: shouldHideAccessoryButtons)
-
-                        Spacer(minLength: 12)
-                        Spacer()
-                        Spacer(minLength: 12)
-
-                        Button {
-                            let generator = UIImpactFeedbackGenerator(style: .medium)
-                            generator.prepare()
-                            generator.impactOccurred()
-                            swapFrontRearCamera()
-                        } label: {
-                            Group {
-                                if #available(iOS 18.0, *) {
-                                    GlassContainer(in: Circle(), level: .clear) {
-                                        Image(systemName: "arrow.2.circlepath")
-                                            .font(.system(size: 18, weight: .semibold))
-                                            .frame(width: 46, height: 46, alignment: .center)
-                                            .rotationEffect(rotationAngle)
-                                    }
-                                } else {
-                                    ZStack {
-                                        Circle().fill(.ultraThinMaterial)
-                                        Image(systemName: "arrow.2.circlepath")
-                                            .font(.system(size: 18, weight: .semibold))
-                                            .rotationEffect(rotationAngle)
-                                    }
-                                    .frame(width: 46, height: 46)
-                                }
-                            }
-                            .overlay {
-                                LiquidMetalStroke(
-                                    diameter: 48,
-                                    parameters: footerStrokeParams
-                                )
-                            }
-                        }
-                        .foregroundColor(.white)
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Swap Camera")
-                        // Visual remains 46x46; tappable area increased to 56x56:
-                        .frame(width: 46, height: 46)
-                        .contentShape(Rectangle())
-                        .frame(width: 56, height: 56)
-                        .offset(x: shouldHideAccessoryButtons ? 80 : 0)
-                        .opacity(shouldHideAccessoryButtons ? 0 : 1)
-                        .allowsHitTesting(!shouldHideAccessoryButtons)
-                        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: shouldHideAccessoryButtons)
                     }
-                    .padding(.horizontal, 24)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-                }
-                .frame(height: bottomBarHeight)
-                .padding(.bottom, anchorPadding)
+                    .frame(width: 56, height: 56)
+                    .contentShape(Rectangle())
+                    .offset(x: shouldHideAccessoryButtons ? -80 : 0)
+                    .opacity(shouldHideAccessoryButtons ? 0 : 1)
+                    .allowsHitTesting(!shouldHideAccessoryButtons)
+                    .animation(.spring(response: 0.35, dampingFraction: 0.85), value: shouldHideAccessoryButtons)
 
-                VStack(spacing: gapZoomToShutter) {
+                    Spacer(minLength: 12)
+                    Spacer()
+                    Spacer(minLength: 12)
+
+                    Button {
+                        let generator = UIImpactFeedbackGenerator(style: .medium)
+                        generator.prepare()
+                        generator.impactOccurred()
+                        swapFrontRearCamera()
+                    } label: {
+                        Group {
+                            if #available(iOS 18.0, *) {
+                                GlassContainer(in: Circle(), level: .clear) {
+                                    Image(systemName: "arrow.2.circlepath")
+                                        .font(.system(size: 18, weight: .semibold))
+                                        .frame(width: 46, height: 46, alignment: .center)
+                                        .rotationEffect(rotationAngle)
+                                }
+                            } else {
+                                ZStack {
+                                    Circle().fill(.ultraThinMaterial)
+                                    Image(systemName: "arrow.2.circlepath")
+                                        .font(.system(size: 18, weight: .semibold))
+                                        .rotationEffect(rotationAngle)
+                                }
+                                .frame(width: 46, height: 46)
+                            }
+                        }
+                        .overlay {
+                            LiquidMetalStroke(
+                                diameter: 48,
+                                parameters: footerStrokeParams
+                            )
+                        }
+                    }
+                    .foregroundColor(.white)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Swap Camera")
+                    // Visual remains 46x46; tappable area increased to 56x56:
+                    .frame(width: 46, height: 46)
+                    .contentShape(Rectangle())
+                    .frame(width: 56, height: 56)
+                    .offset(x: shouldHideAccessoryButtons ? 80 : 0)
+                    .opacity(shouldHideAccessoryButtons ? 0 : 1)
+                    .allowsHitTesting(!shouldHideAccessoryButtons)
+                    .animation(.spring(response: 0.35, dampingFraction: 0.85), value: shouldHideAccessoryButtons)
+                }
+                .padding(.horizontal, 24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            }
+            .frame(height: bottomBarHeight)
+            .padding(.bottom, anchorPadding)
+
+            VStack(spacing: gapZoomToShutter) {
+                ZStack {
                     Button(action: {
                         // Intentionally empty. All touch logic is handled by simultaneousGesture below
                         // to differentiate between tap (photo) and hold (video).
