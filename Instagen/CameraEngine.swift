@@ -1654,6 +1654,14 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
             let vc = self.layerVideoOutput.connection(with: .video)
             let dc = self.depthDataOutput.connection(with: .depthData)
             AppLogger.shared.log(.info, "Layers", "setLayerMode \(mode): video conn exists=\(vc != nil) enabled=\(vc?.isEnabled ?? false) active=\(vc?.isActive ?? false); depth conn exists=\(dc != nil) enabled=\(dc?.isEnabled ?? false) active=\(dc?.isActive ?? false)")
+            if mode == .depth, let device = self.currentVideoDeviceInput?.device {
+                // The config-time census read 0 depth
+                // formats everywhere - but that runs before
+                // the session is live. Recount now, on the
+                // running session's actual device.
+                let capable = device.formats.filter { !$0.supportedDepthDataFormats.isEmpty }.count
+                AppLogger.shared.log(.info, "Layers", "depth runtime census: device=\(device.deviceType.rawValue), active format depth formats=\(device.activeFormat.supportedDepthDataFormats.count), depth-capable=\(capable)/\(device.formats.count), session running=\(self.session.isRunning)")
+            }
         }
     }
 

@@ -125,21 +125,18 @@ final class ViewfinderLayerSampler: NSObject, AVCaptureVideoDataOutputSampleBuff
             "inputBiasVector": CIVector(x: -0.2, y: -0.2, z: -0.2, w: 0)
         ])?.outputImage else { return }
 
-        // Move the strength into the alpha channel, then
-        // blend white over transparency through it: the
-        // mask is white exactly where the frame is sharp.
-        guard let strengthAlpha = CIFilter(name: "CIColorMatrix", parameters: [
-            kCIInputImageKey: thresholded,
-            "inputRVector": CIVector(x: 0, y: 0, z: 0, w: 0),
-            "inputGVector": CIVector(x: 0, y: 0, z: 0, w: 0),
-            "inputBVector": CIVector(x: 0, y: 0, z: 0, w: 0),
-            "inputAVector": CIVector(x: 1, y: 0, z: 0, w: 0),
-            "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0)
-        ])?.outputImage,
-        let mask = CIFilter(name: "CIBlendWithMask", parameters: [
+        // Blend white over transparency through the
+        // thresholded strength. CIBlendWithMask reads
+        // the mask's LUMINANCE, not its alpha (measured
+        // Dec 20: a strength-in-alpha mask has black RGB
+        // and blended to clear everywhere, max alpha 0,
+        // while the raw edges maxed at 198/255) - so the
+        // thresholded image itself, strength in RGB, is
+        // the mask.
+        guard let mask = CIFilter(name: "CIBlendWithMask", parameters: [
             kCIInputImageKey: CIImage(color: .white).cropped(to: frame.extent),
             kCIInputBackgroundImageKey: CIImage(color: .clear).cropped(to: frame.extent),
-            kCIInputMaskImageKey: strengthAlpha
+            kCIInputMaskImageKey: thresholded
         ])?.outputImage else { return }
 
         if let cgImage = render(mask) {
