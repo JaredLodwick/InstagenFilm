@@ -410,8 +410,8 @@ final class CameraOrchestrator: NSObject, CameraCoordinating {
             Task { @MainActor in
                 guard let self, generation == self.focusAdoptGeneration,
                       self.manualFocusEnabled else { return }
-                manualLensPosition = found ?? prior
-                applyManualFocus()
+                self.manualLensPosition = found ?? prior
+                self.applyManualFocus()
             }
         }
     }

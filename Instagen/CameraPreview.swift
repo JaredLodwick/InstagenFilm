@@ -2210,6 +2210,13 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             .font(.system(size: 13, weight: .bold))
             .foregroundStyle(index == gaugeLensSelection ? Color.orange : Color.white.opacity(0.85))
             .frame(width: 44, height: 44)
+            // Each lens label is text: it rotates to
+            // stay upright with the device, in both the
+            // vertical and horizontal streams (this cell
+            // serves both). The stream's motion stays
+            // exactly as it is (Jared, 2026-12-21).
+            .rotationEffect(rotationAngle)
+            .animation(.easeInOut, value: rotationAngle)
             .contentShape(Rectangle())
             .animation(.spring(response: 0.25, dampingFraction: 0.8), value: gaugeLensSelection)
             .onTapGesture {
@@ -2308,7 +2315,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     // 2500K end draws blue, the 8000K end
                     // warm orange, matching what the
                     // preview does (Jared, 2026-12-19).
-                    detentTint: kind == .whiteBalance ? { KelvinScale.color(5500 * 5500 / $0) } : nil
+                    detentTint: kind == .whiteBalance ? { KelvinScale.color(5500 * 5500 / $0) } : nil,
+                    rotationAngle: rotationAngle
                 )
                 .frame(width: 32, height: rulerLength)
                 // The A itself is drawn inside the ruler's
@@ -2373,6 +2381,15 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             .font(.system(size: 16, weight: .bold, design: .rounded))
             .foregroundStyle(.white)
             .shadow(color: .black.opacity(0.45), radius: 3, x: 0, y: 1)
+            // The label is text: it rotates to stay
+            // upright with the device, like the buttons'
+            // glyphs - rotated here, on the bare text,
+            // so it turns around its own centre before
+            // the wide positioning frame is applied.
+            // The gauge it names does not rotate
+            // (Jared, 2026-12-21).
+            .rotationEffect(rotationAngle)
+            .animation(.easeInOut, value: rotationAngle)
             .frame(width: 180, alignment: gaugeSeatOnRight(kind) ? .trailing : .leading)
             .position(x: gaugeSeatOnRight(kind) ? width - 150 : 60 + 90, y: centerY)
             .zIndex(6)

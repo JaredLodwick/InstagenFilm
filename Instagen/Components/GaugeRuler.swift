@@ -30,6 +30,11 @@ struct GaugeRuler: View {
     /// of the same canvas as the notches, so the two can
     /// never drift onto different planes. Nil hides it.
     var autoDetentGap: Double? = nil
+    /// Device-orientation rotation for the A glyph: it
+    /// is text, so it stays upright as the device turns,
+    /// rotating around its own centre. The notches are
+    /// geometry and never rotate (Jared, 2026-12-21).
+    var rotationAngle: Angle = .zero
     /// Whether Auto is the control's current mode (the A
     /// draws in the picker's amber).
     var isAuto: Bool = false
@@ -151,7 +156,11 @@ struct GaugeRuler: View {
                         let aText = Text("A")
                             .font(.system(size: 17, weight: .bold, design: .rounded))
                             .foregroundColor((isAuto ? Color.orange : Color.white.opacity(0.85)).opacity(aAlpha))
-                        context.draw(aText, at: CGPoint(x: size.width / 2, y: aY))
+                        var aContext = context
+                        aContext.translateBy(x: size.width / 2, y: aY)
+                        aContext.rotate(by: rotationAngle)
+                        aContext.translateBy(x: -size.width / 2, y: -aY)
+                        aContext.draw(aText, at: CGPoint(x: size.width / 2, y: aY))
                     }
                 }
 
