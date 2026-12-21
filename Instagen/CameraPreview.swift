@@ -2080,7 +2080,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             let position = discreteDisplayPosition(.grid)
             ZStack {
                 ForEach(0..<3, id: \.self) { style in
-                    let y = centerY + (CGFloat(style) - CGFloat(position)) * gaugeDiscretePitch
+                    let y = centerY + (CGFloat(position) - CGFloat(style)) * gaugeDiscretePitch
                     gridGaugeGlyph(style: style)
                         .position(x: 24, y: y)
                         .opacity(discreteCellFade(distance: abs(y - centerY)))
@@ -2095,7 +2095,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             let position = discreteDisplayPosition(.lens)
             ZStack {
                 ForEach(lensOptions.indices, id: \.self) { index in
-                    let y = centerY + (CGFloat(index) - CGFloat(position)) * gaugeDiscretePitch
+                    let y = centerY + (CGFloat(position) - CGFloat(index)) * gaugeDiscretePitch
                     lensGaugeCell(index: index)
                         .position(x: 24, y: y)
                         .opacity(discreteCellFade(distance: abs(y - centerY)))
