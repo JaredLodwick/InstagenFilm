@@ -1085,7 +1085,10 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// the bottom-left corner; Jared centred it the same
     /// evening) - the three manual systems as
     /// their own buttons (exposure, focus, white balance),
-    /// then grid, print preview, and zoom at the bottom.
+    /// then print preview and zoom at the bottom. (The
+    /// capture grid left the stack on 2026-12-21 - it is a
+    /// picker inside the Layers menu now, in both layout
+    /// styles.)
     /// (Flash started the day at the stack's top and the
     /// histogram toggle under it; Jared moved flash back to
     /// the top toolbar's left corner and the histogram to
@@ -1136,66 +1139,6 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 gaugeButton(kind: .whiteBalance, systemImage: "thermometer.sun",
                             lit: camera.manualWBEnabled || activeGauge == .whiteBalance,
                             label: "White balance controls")
-                // Capture grid: a multi-select, not a toggle.
-                // The button shows the active style's own
-                // glyph (dimmed empty outline when off) and
-                // never takes the white on-state or the close
-                // badge. Tap cycles off -> rule of thirds ->
-                // golden ratio. Press and drag grows the
-                // option gauge's notch out of the
-                // viewfinder's left edge at vertical centre -
-                // the zoom ruler's frame treatment, rotated -
-                // with the style glyphs inside it; the
-                // thumb stays down and the glyphs scroll
-                // with it 1:1, the style at the centre
-                // selected (down = next style), the grid
-                // itself updating live; releasing settles
-                // the stream with the selection centred. Press and hold
-                // instead pins the notch open - tap a glyph
-                // to pick, or tap the viewfinder to dismiss.
-                // Gesture-driven
-                // rather than a Button: a Button's own press
-                // handling swallows long-press gestures
-                // entirely (on-device, 2026-12-19).
-                GlassContainer(in: Circle(), level: .clear) {
-                    CaptureGridGlyph(mode: captureGrid)
-                        .foregroundStyle(.primary)
-                        .opacity(captureGrid == 0 ? 0.5 : 1)
-                        .frame(width: 44, height: 44)
-                        .rotationEffect(rotationAngle)
-                        .animation(.easeInOut, value: rotationAngle)
-                }
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-                .onTapGesture {
-                    let generator = UIImpactFeedbackGenerator(style: .medium)
-                    generator.prepare()
-                    generator.impactOccurred()
-                    captureGrid = (captureGrid + 1) % 3
-                }
-                .gesture(
-                    DragGesture(minimumDistance: 12)
-                        .onChanged { value in
-                            if activeGauge != .grid { openGauge(.grid, pinned: false) }
-                            if !gaugeDragCaptured { beginGaugeDrag(.grid) }
-                            scrubGauge(.grid, translationHeight: value.translation.height)
-                        }
-                        .onEnded { value in endGaugeDrag(velocityY: value.velocity.height) }
-                )
-                .simultaneousGesture(
-                    LongPressGesture(minimumDuration: 0.3)
-                        .onEnded { _ in
-                            let generator = UIImpactFeedbackGenerator(style: .medium)
-                            generator.prepare()
-                            generator.impactOccurred()
-                            openGauge(.grid, pinned: true)
-                        }
-                )
-                .accessibilityElement(children: .ignore)
-                .accessibilityAddTraits(.isButton)
-                .accessibilityLabel(captureGrid == 0 ? "Capture grid off"
-                                    : captureGrid == 1 ? "Capture grid: rule of thirds"
-                                    : "Capture grid: golden ratio")
                 // Print preview toggle: the viewfinder shows the
                 // loaded stock's approximate print. On state
                 // (Jared, 2026-12-19): white frosted glass,
@@ -2331,7 +2274,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 Spacer()
 
                 // Layers button - the visual-layers menu
-                // (focus peaking, depth map). One layer at
+                // (focus peaking, depth map, and the
+                // capture grid picker below them). One layer at
                 // a time: tapping the active one turns it
                 // off, tapping the other switches straight
                 // over (the engine's layer mode is a single
@@ -2348,6 +2292,21 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                         camera.setLayerMode(camera.layerMode == .depth ? .off : .depth)
                     } label: {
                         Label("Depth Map", systemImage: camera.layerMode == .depth ? "checkmark" : "cube.transparent")
+                    }
+                    Divider()
+                    // Capture grid picker (moved here from
+                    // the viewfinder tool stack, Jared,
+                    // 2026-12-21 - in both layout styles):
+                    // the standard SwiftUI menu picker, a
+                    // submenu with the current style checked.
+                    // The grid gauge and its notch stream
+                    // stay in the gauge system, now
+                    // unreachable - this picker is the grid's
+                    // only control.
+                    Picker("Grid", selection: $captureGrid) {
+                        Text("Off").tag(0)
+                        Text("Rule of Thirds").tag(1)
+                        Text("Golden Ratio").tag(2)
                     }
                 } label: {
                     GlassContainer(in: Circle(), level: .clear) {
