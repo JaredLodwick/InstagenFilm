@@ -2516,9 +2516,31 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
 
                 if settingsPresented {
                     SettingsSheetView(dismissProgress: .constant(1), onClose: closeSettings)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(Color(white: 0.06))
-                        .offset(y: settingsOffset - rollScreenHeight)
+                        // Parked one screen above, sliding
+                        // down to 0 as settingsOffset falls:
+                        // the offset is -settingsOffset (the
+                        // first cut used settingsOffset -
+                        // height, which started the page at
+                        // its open position and slid it UP
+                        // off the top - Jared, 2026-12-20).
+                        .offset(y: -settingsOffset)
                         .ignoresSafeArea()
+                        // Swipe up on the page brings the
+                        // camera back - the reverse of the
+                        // swipe down that opened it. A flick
+                        // only: slow drags still scroll the
+                        // list, and the page's Close button
+                        // always works too.
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance: 24)
+                                .onEnded { value in
+                                    if value.translation.height < -50 && value.predictedEndTranslation.height < -120 {
+                                        closeSettings()
+                                    }
+                                }
+                        )
                 }
             }
             .onAppear { rollScreenHeight = height }
