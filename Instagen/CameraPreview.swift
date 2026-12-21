@@ -554,6 +554,18 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // point, overshooting into the bounce at the ends.
     // The camera follows it (clamped) while it runs.
     @State private var gaugeMomentumValue: Double? = nil
+    // The throw's coast driver (Jared, 2026-12-21): a
+    // 60fps timer integrating the release velocity with
+    // exponential decay, writing gaugeMomentumValue per
+    // tick so the ruler and the camera travel together.
+    @State private var gaugeMomentumTimer: Timer? = nil
+    @State private var gaugeMomentumVelocity: Double = 0
+    @State private var gaugeMomentumKind: GaugeKind? = nil
+    @State private var gaugeMomentumLastTick = Date()
+    // The drag's own recent values, for measuring the
+    // release velocity from the finger's actual last
+    // motion rather than the gesture's report.
+    @State private var gaugeScrubSamples: [(time: TimeInterval, value: Double)] = []
     @State private var gaugeMomentumToken = UUID()
     // Non-nil while an animated mode switch is travelling
     // (the stream springing between the minimum detent
@@ -1419,6 +1431,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         gaugeDiscretePosition = nil
         gaugeDiscreteSettleToken = UUID()
         let token = gaugeCloseToken
+        stopGaugeMomentum()
         gaugeMomentumValue = nil
         gaugeMomentumToken = UUID()
         gaugeSwitchToAuto = nil
@@ -1446,6 +1459,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     private func beginGaugeDrag(_ kind: GaugeKind) {
         // A fresh touch cancels any release momentum
         // still travelling.
+        stopGaugeMomentum()
         gaugeMomentumValue = nil
         gaugeMomentumToken = UUID()
         gaugeSwitchToAuto = nil
@@ -1455,6 +1469,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         if kind == .grid { gaugeDiscretePosition = Double(captureGrid) }
         else if kind == .lens { gaugeDiscretePosition = Double(gaugeLensSelection) }
         gaugeDragStartValue = gaugeValue(kind)
+        gaugeScrubSamples = [(time: Date().timeIntervalSinceReferenceDate, value: gaugeDragStartValue)]
         gaugeDragStartAuto = gaugeIsAuto(kind)
         gaugeLastNotch = notchIndex(kind, gaugeDragStartValue)
         gaugeDragCaptured = true
@@ -1673,6 +1688,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// than a teleport (Jared, 2026-12-19). The pop
     /// haptic marks the crossing.
     private func animateGaugeSwitch(_ kind: GaugeKind, toAuto: Bool) {
+        stopGaugeMomentum()
         let range = gaugeRange(kind)
         let start = gaugeTargetValue(kind)
         if toAuto {
@@ -1699,50 +1715,110 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         }
     }
 
-    /// Project the flick's rest point (exponential decay,
-    /// k = 3/s), clamp it to the gauge's own range, and
-    /// spring the momentum value there with enough
-    /// underdamping to bounce. Momentum never leaves the
-    /// gauge: switching modes takes the deliberate
-    /// endpoint flick instead (Jared, 2026-12-19).
+    /// Hand the release to physics (Jared, 2026-12-21:
+    /// "throw them and maintain some velocity so they
+    /// keep sliding and slow down to settle" - the old
+    /// spring-to-a-projected-point version, capped at
+    /// 40% of the span by the morning's jump fix, read
+    /// as stopping dead). The coast is integrated per
+    /// tick by tickGaugeMomentum: the value keeps the
+    /// release velocity, decays exponentially
+    /// (k = 2.4/s), bounces once, softly, off an end it
+    /// reaches hot, and settles exactly on a detent.
+    /// The release velocity is measured from the drag's
+    /// own last samples, not the gesture's report: a
+    /// pause before lift-off must read as ~zero (the
+    /// gesture's averaged velocity is what leapt 53 ->
+    /// 34 in Jared's 2026-12-21 video), and the samples
+    /// are the finger's actual last motion. Momentum
+    /// never leaves the gauge's range and never
+    /// switches modes: the deliberate endpoint flick in
+    /// endManualDrag runs before this is reached.
     /// Returns false when the flick was too slow to
-    /// bother.
+    /// bother - a release below the gate is a placement,
+    /// and the value stays exactly where the finger
+    /// left it.
     private func startMomentum(_ kind: GaugeKind, velocityY: CGFloat) -> Bool {
-        guard velocityY.isFinite, gaugeValue(kind).isFinite else { return false }
-        let range = gaugeRange(kind)
+        guard gaugeValue(kind).isFinite else { return false }
         let perNotch = gaugePerNotch(kind)
-        let scale = gaugeScale(kind)
-        let velocity = Double(velocityY) * scale
-        let start = gaugeValue(kind)
-        // The flick must be GOING somewhere: momentum
-        // engages only when the projected travel is at
-        // least four detents. Below that a release is a
-        // placement, and the value stays exactly where
-        // the finger left it. The old gate (velocity
-        // alone, ~15pt/s on the focus gauge's scale)
-        // turned ordinary lift-off velocity noise into
-        // a jump on most releases - Jared's video,
-        // 2026-12-21: pauses at 53%, lands at 34%.
-        let travel = velocity / 3.0
-        guard abs(travel) > perNotch * 4 else { return false }
-        // And a flick never coasts more than 40% of the
-        // gauge's span, however hard the throw.
-        let span = range.upperBound - range.lowerBound
-        let capped = min(span * 0.4, max(-span * 0.4, travel))
-        let rest = start + capped
-        let final = min(range.upperBound, max(range.lowerBound, rest))
-        gaugeMomentumValue = start
+        var velocity = Double(velocityY) * gaugeScale(kind)
+        let now = Date().timeIntervalSinceReferenceDate
+        let window = gaugeScrubSamples.filter { now - $0.time <= 0.12 }
+        if let first = window.first, let last = window.last, last.time > first.time {
+            velocity = (last.value - first.value) / (last.time - first.time)
+        }
+        guard velocity.isFinite else { return false }
+        let decay = 2.4
+        guard abs(velocity) / decay > perNotch * 2 else { return false }
+        stopGaugeMomentum()
         let token = UUID()
         gaugeMomentumToken = token
-        withAnimation(.spring(response: 0.62, dampingFraction: 0.62)) {
-            gaugeMomentumValue = final
+        gaugeMomentumKind = kind
+        gaugeMomentumVelocity = velocity
+        gaugeMomentumValue = gaugeScrubValue ?? gaugeValue(kind)
+        gaugeMomentumLastTick = Date()
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { _ in
+            tickGaugeMomentum(token: token)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
-            guard gaugeMomentumToken == token, activeGauge == kind else { return }
-            gaugeMomentumValue = nil
-            gaugeScrubValue = nil
-        }
+        RunLoop.main.add(timer, forMode: .common)
+        gaugeMomentumTimer = timer
         return true
+    }
+
+    /// One tick of the throw's coast: advance the value
+    /// by the decaying velocity, write it (the ruler
+    /// follows gaugeMomentumValue, and its onChange
+    /// applies the same value to the camera, so the two
+    /// travel together frame by frame), and settle when
+    /// the velocity runs out.
+    private func tickGaugeMomentum(token: UUID) {
+        guard gaugeMomentumToken == token, let kind = gaugeMomentumKind,
+              activeGauge == kind, let current = gaugeMomentumValue else {
+            stopGaugeMomentum()
+            return
+        }
+        let now = Date()
+        let dt = min(0.05, now.timeIntervalSince(gaugeMomentumLastTick))
+        gaugeMomentumLastTick = now
+        guard dt > 0 else { return }
+        let range = gaugeRange(kind)
+        let perNotch = gaugePerNotch(kind)
+        var velocity = gaugeMomentumVelocity
+        var value = current + velocity * dt
+        velocity *= exp(-2.4 * dt)
+        if value <= range.lowerBound || value >= range.upperBound {
+            value = min(range.upperBound, max(range.lowerBound, value))
+            // One soft bounce off the end if the throw
+            // arrived hot; otherwise settle on it.
+            velocity = abs(velocity) > perNotch * 8 ? -velocity * 0.3 : 0
+        }
+        gaugeMomentumVelocity = velocity
+        if velocity == 0 || abs(velocity) < perNotch * 2 {
+            // Settle exactly on the nearest detent, then
+            // hand the display back to the camera's value
+            // (the same detent, applied on the last tick).
+            let detent = range.lowerBound + ((value - range.lowerBound) / perNotch).rounded() * perNotch
+            gaugeMomentumValue = min(range.upperBound, max(range.lowerBound, detent))
+            stopGaugeMomentum()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                guard gaugeMomentumToken == token, activeGauge == kind else { return }
+                gaugeMomentumValue = nil
+                gaugeScrubValue = nil
+            }
+            return
+        }
+        gaugeMomentumValue = value
+    }
+
+    /// Stop the coast driver. The momentum VALUE is the
+    /// callers' business (a fresh touch clears it, the
+    /// settle path clears it after a beat); this only
+    /// stops the ticks.
+    private func stopGaugeMomentum() {
+        gaugeMomentumTimer?.invalidate()
+        gaugeMomentumTimer = nil
+        gaugeMomentumKind = nil
+        gaugeMomentumVelocity = 0
     }
 
     /// While momentum runs, the camera follows it clamped
@@ -1877,6 +1953,13 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 }
             }
         }
+        // Release-velocity samples for the throw,
+        // recorded at the ruler path's common exit (the
+        // discrete branches returned earlier): the last
+        // fraction of a second of the drag's own values.
+        let sampleTime = Date().timeIntervalSinceReferenceDate
+        gaugeScrubSamples.append((time: sampleTime, value: gaugeScrubValue ?? gaugeValue(kind)))
+        gaugeScrubSamples = gaugeScrubSamples.filter { sampleTime - $0.time <= 0.2 }
     }
 
     /// Rubber-band resistance for over-pulls past a
@@ -1895,6 +1978,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// a strained over-pull is released short of the
     /// snap - the release half of tension-and-release.
     private func springBackStrain(_ kind: GaugeKind) {
+        stopGaugeMomentum()
         guard let scrub = gaugeScrubValue else { return }
         let rest = gaugeIsAuto(kind)
             ? gaugeRange(kind).lowerBound - gaugePerNotch(kind) * 7.2
