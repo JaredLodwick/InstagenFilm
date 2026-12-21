@@ -1069,7 +1069,6 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
     /// taps): the preset at the index on a virtual device,
     /// the physical camera at the index otherwise.
     func selectLens(at index: Int) {
-        AppLogger.shared.log(.info, "Camera", "selectLens index=\(index) virtual=\(isVirtualBackCamera)")
         if isVirtualBackCamera {
             let presets = zoomPresets
             guard presets.indices.contains(index) else { return }
