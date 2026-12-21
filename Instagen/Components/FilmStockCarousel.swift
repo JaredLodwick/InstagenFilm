@@ -60,6 +60,23 @@
 //    edge is kept; the labels scroll under the glass pill and
 //    the centered one shows through it, as in the original.
 //
+//  Dec 21, 2026: the original's REST state restored
+//  (Jared: "the style picker showed the next and
+//  previous styles peeking out from the sides - we
+//  lost that"). The fork's collapse had shrunk the
+//  track onto the pill and hidden the label row, so
+//  at rest only the lone pill showed. The original
+//  (StyleCarousel) keeps the track wide at rest -
+//  collapsedMaskWidth = max(innerPillWidth + 40,
+//  containerWidth - 192) - and keeps the labels
+//  visible inside it, with a pill-sized hole cut out
+//  of the row's mask so the centred label never
+//  doubles under the pill. Both halves are ported
+//  here onto the fork's ScrollView construction;
+//  while expanded, the centred label is carried by
+//  the crisp top layer (the hole removes its
+//  under-glass copy, which the layer replaces).
+//
 //  Dec 17, 2026, second device pass - three fixes:
 //  - Crisp top label layer: the first re-port kept only the
 //    scrolling row UNDER the glass pill, so while dragging the
@@ -218,7 +235,18 @@ struct FilmStockCarousel: View {
         GeometryReader { outerGeo in
             let localCenterX = outerGeo.size.width / 2.0
             let expandedMaskWidth = outerGeo.size.width
-            let measuredCollapsed = innerPillWidth
+            // The original's collapsed width (StyleCarousel):
+            // the pill plus a margin, or the footer width
+            // minus 192 (24 edge + 56 button + 16 gap on
+            // each side), whichever is wider - so at rest
+            // the track stays wide and the neighbouring
+            // stocks show inside it. The fork's first port
+            // collapsed the track onto the pill itself,
+            // which is what hid the neighbours (Jared,
+            // 2026-12-21). While the stock grid is open the
+            // track still collapses onto the CLOSE pill.
+            let measuredCollapsed = isMenuOpen ? innerPillWidth
+                : max(innerPillWidth + 40, outerGeo.size.width - 192)
             let interpolatedMaskWidth = measuredCollapsed + (expandedMaskWidth - measuredCollapsed) * maskProgress
 
             ZStack {
@@ -265,7 +293,22 @@ struct FilmStockCarousel: View {
                                     .fixedSize(horizontal: true, vertical: false)
                                     .id(item.id)
                                     .background(geometryPreference(itemID: item.id))
-                                    .opacity(labelsVisible && !isMenuOpen ? 1 : 0)
+                                    // Visible at rest as well as
+                                    // expanded (the original's
+                                    // row only hides for the
+                                    // stock grid): the mask
+                                    // below cuts a hole under
+                                    // the pill, so the centred
+                                    // label never doubles with
+                                    // the pill's own text, and
+                                    // the neighbours peek out
+                                    // from behind the pill's
+                                    // edges inside the track.
+                                    // Hidden until the initial
+                                    // positioning lands, so a
+                                    // cold start never flashes
+                                    // the unscrolled first copy.
+                                    .opacity(!isMenuOpen && didCompleteInitialPositioning ? 1 : 0)
                             }
 
                             Color.clear.frame(width: outerGeo.size.width / 2)
@@ -303,25 +346,40 @@ struct FilmStockCarousel: View {
                     }
                 }
                 .mask(
-                    // Capsule with horizontal edge fade (the
-                    // fork's mask; the local original used the
-                    // plain capsule).
-                    Capsule()
-                        .frame(width: interpolatedMaskWidth, height: capsuleHeight)
-                        .mask(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .clear, location: 0),
-                                    .init(color: .white, location: 0.15),
-                                    .init(color: .white, location: 0.85),
-                                    .init(color: .clear, location: 1)
-                                ],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
+                    // The original's mask construction: the
+                    // track capsule with a horizontal edge
+                    // fade, MINUS a hole exactly the pill's
+                    // size in the centre (destinationOut in a
+                    // compositing group). The scrolling
+                    // labels show everywhere in the track
+                    // except under the glass pill - at rest
+                    // the neighbouring stocks peek from
+                    // behind the pill's edges, and while
+                    // expanded the centred label is carried
+                    // by the crisp layer above the glass
+                    // instead of showing through it.
+                    ZStack {
+                        Capsule()
                             .frame(width: interpolatedMaskWidth, height: capsuleHeight)
-                        )
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                            .mask(
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: .clear, location: 0),
+                                        .init(color: .white, location: 0.15),
+                                        .init(color: .white, location: 0.85),
+                                        .init(color: .clear, location: 1)
+                                    ],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                                .frame(width: interpolatedMaskWidth, height: capsuleHeight)
+                            )
+                        Capsule()
+                            .frame(width: innerPillWidth, height: capsuleHeight)
+                            .blendMode(.destinationOut)
+                    }
+                    .compositingGroup()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 )
 
                 // Layer 2: the glass pill, centered. Its text
