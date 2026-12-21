@@ -686,8 +686,22 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // The left-edge notch that seats the viewfinder
     // gauges: same two-phase grow as the zoom notch -
     // depth, then width.
-    @State private var isGaugeNotchDepthExpanded: Bool = false
-    @State private var isGaugeNotchWidthExpanded: Bool = false
+    // The edge notches' expansion is PER SIDE (Jared,
+    // 2026-12-21): a switch animates the outgoing side
+    // closed and the incoming side open at the same
+    // time, which one shared pair of flags cannot
+    // express - the shared version either sequenced
+    // the two (too slow) or flipped the single notch
+    // instantly (no animation at all).
+    @State private var isGaugeLeftNotchDepthExpanded: Bool = false
+    @State private var isGaugeLeftNotchWidthExpanded: Bool = false
+    @State private var isGaugeRightNotchDepthExpanded: Bool = false
+    @State private var isGaugeRightNotchWidthExpanded: Bool = false
+    // The kind each side's notch is sized for: while
+    // both sides are mid-animation, each keeps its own
+    // gauge's dimensions until it has landed.
+    @State private var gaugeLeftNotchKind: GaugeKind = .grid
+    @State private var gaugeRightNotchKind: GaugeKind = .grid
     // The same notch, rotated: Style 2's lens gauge
     // grows the matte's BOTTOM notch (the shape the old
     // zoom slider used) instead of the left one.
@@ -1037,8 +1051,10 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         .animation(styleMenuAnimation, value: styleMenuProgress)
         .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isZoomNotchDepthExpanded)
         .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isZoomNotchWidthExpanded)
-        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isGaugeNotchDepthExpanded)
-        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isGaugeNotchWidthExpanded)
+        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isGaugeLeftNotchDepthExpanded)
+        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isGaugeLeftNotchWidthExpanded)
+        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isGaugeRightNotchDepthExpanded)
+        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isGaugeRightNotchWidthExpanded)
         .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isGaugeBottomNotchDepthExpanded)
         .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isGaugeBottomNotchWidthExpanded)
         .onChange(of: isZoomSliderExpanded) { _, expanded in
@@ -1063,34 +1079,53 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 }
             }
         }
-        .onChange(of: activeGauge) { _, kind in
+        .onChange(of: activeGauge) { oldKind, kind in
             // Style 2's lens gauge lives in the horizontal
             // bar, not the notch: opening it must not grow
             // the left-edge notch (an empty black bulge
             // otherwise - Jared's screenshot, 2026-12-21).
             let notchGaugeOpen = kind != nil && !(kind == .lens && controlLayout == 2)
-            if notchGaugeOpen {
-                // Open: depth first, width spreads slightly
-                // after - the zoom notch's choreography.
-                isGaugeNotchDepthExpanded = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-                    // Guarded: a close that lands inside this
-                    // window must not be undone by the stale
-                    // step, and vice versa below - rapid
-                    // close/reopen cycles used to leave the
-                    // spline collapsed under open contents
-                    // (Jared, 2026-12-20).
-                    if notchGaugeOpen && activeGauge == kind { isGaugeNotchWidthExpanded = true }
-                }
-            } else {
-                // Close: depth, then width - nearly
-                // immediate now, because closeGauge already
-                // faded the contents out before this fired.
+            // The outgoing gauge's side collapses with
+            // its own choreography (depth, then width)
+            // whenever the seat moves away from it: a
+            // close, a switch to the other edge, or the
+            // bottom lens bar taking over. In a switch
+            // this runs CONCURRENTLY with the incoming
+            // side's growth below - each side animates
+            // in place, at the same time (Jared,
+            // 2026-12-21). Every step re-checks the live
+            // state: a side the current gauge seats on
+            // is never collapsed under it (rapid
+            // close/reopen cycles used to leave the
+            // spline collapsed under open contents,
+            // Jared, 2026-12-20).
+            if let oldKind, oldKind != kind, !(oldKind == .lens && controlLayout == 2) {
+                let oldOnRight = gaugeSeatOnRight(oldKind)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
-                    if !notchGaugeOpen { isGaugeNotchDepthExpanded = false }
+                    if !notchSeatIsActive(onRight: oldOnRight, kind: activeGauge) {
+                        setNotchDepth(onRight: oldOnRight, false)
+                    }
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                    if !notchGaugeOpen { isGaugeNotchWidthExpanded = false }
+                    if !notchSeatIsActive(onRight: oldOnRight, kind: activeGauge) {
+                        setNotchWidth(onRight: oldOnRight, false)
+                    }
+                }
+            }
+            if notchGaugeOpen, let kind {
+                // Open (or the incoming half of a switch):
+                // the side's notch kind is set first, so
+                // the notch grows at this gauge's own
+                // dimensions; then depth, width spreading
+                // slightly after - the zoom notch's
+                // choreography.
+                let onRight = gaugeSeatOnRight(kind)
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) {
+                    if onRight { gaugeRightNotchKind = kind } else { gaugeLeftNotchKind = kind }
+                }
+                setNotchDepth(onRight: onRight, true)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                    if activeGauge == kind { setNotchWidth(onRight: onRight, true) }
                 }
             }
             // The rotated notch: Style 2's lens gauge
@@ -2238,7 +2273,21 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// The open (or last) gauge's notch side, for the
     /// matte below - the same rule as the contents'
     /// seat, keyed on the persisting kind.
-    private var gaugeOnRight: Bool { gaugeSeatOnRight(lastGaugeKind) }
+    private func setNotchDepth(onRight: Bool, _ value: Bool) {
+        if onRight { isGaugeRightNotchDepthExpanded = value } else { isGaugeLeftNotchDepthExpanded = value }
+    }
+
+    private func setNotchWidth(onRight: Bool, _ value: Bool) {
+        if onRight { isGaugeRightNotchWidthExpanded = value } else { isGaugeLeftNotchWidthExpanded = value }
+    }
+
+    /// Whether the given side currently seats the open
+    /// gauge (the Style 2 lens bar seats on neither
+    /// edge).
+    private func notchSeatIsActive(onRight: Bool, kind: GaugeKind?) -> Bool {
+        guard let kind, !(kind == .lens && controlLayout == 2) else { return false }
+        return gaugeSeatOnRight(kind) == onRight
+    }
 
     private func gaugeNotchOuterHalf(_ kind: GaugeKind) -> CGFloat {
         kind == .grid ? 110 : 155
@@ -3234,12 +3283,12 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 notchWidthFraction: 0.80,
                 outerHalfWidth: (isGaugeBottomNotchWidthExpanded || isZoomNotchWidthExpanded) ? 155 : 20,
                 innerHalfWidth: (isGaugeBottomNotchWidthExpanded || isZoomNotchWidthExpanded) ? 90 : 5,
-                leftNotchDepth: isGaugeNotchDepthExpanded && !gaugeOnRight ? 48 : 0,
-                leftOuterHalfHeight: isGaugeNotchWidthExpanded && !gaugeOnRight ? gaugeNotchOuterHalf(lastGaugeKind) : 20,
-                leftInnerHalfHeight: isGaugeNotchWidthExpanded && !gaugeOnRight ? gaugeNotchInnerHalf(lastGaugeKind) : 5,
-                rightNotchDepth: isGaugeNotchDepthExpanded && gaugeOnRight ? 48 : 0,
-                rightOuterHalfHeight: isGaugeNotchWidthExpanded && gaugeOnRight ? gaugeNotchOuterHalf(lastGaugeKind) : 20,
-                rightInnerHalfHeight: isGaugeNotchWidthExpanded && gaugeOnRight ? gaugeNotchInnerHalf(lastGaugeKind) : 5
+                leftNotchDepth: isGaugeLeftNotchDepthExpanded ? 48 : 0,
+                leftOuterHalfHeight: isGaugeLeftNotchWidthExpanded ? gaugeNotchOuterHalf(gaugeLeftNotchKind) : 20,
+                leftInnerHalfHeight: isGaugeLeftNotchWidthExpanded ? gaugeNotchInnerHalf(gaugeLeftNotchKind) : 5,
+                rightNotchDepth: isGaugeRightNotchDepthExpanded ? 48 : 0,
+                rightOuterHalfHeight: isGaugeRightNotchWidthExpanded ? gaugeNotchOuterHalf(gaugeRightNotchKind) : 20,
+                rightInnerHalfHeight: isGaugeRightNotchWidthExpanded ? gaugeNotchInnerHalf(gaugeRightNotchKind) : 5
             )
 
             viewFinderGuideOverlay(
