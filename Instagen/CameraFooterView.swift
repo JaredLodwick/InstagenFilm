@@ -501,7 +501,8 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
     /// wiring is CameraScreen's - see onWBButtonTap);
     /// once a temperature is picked and the gauge has
     /// closed, the label reads the temperature
-    /// ("5600K") in the selected yellow, and tapping
+    /// ("5600K") in the house orange (the stock
+    /// picker's amber - Jared, 2026-12-21), and tapping
     /// again reopens the gauge. The Auto option stays
     /// inside the gauge as its A detent, as before
     /// (Jared, 2026-12-21).
@@ -518,7 +519,7 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
                     GlassContainer(in: Circle(), level: .clear) {
                         Text(wbButtonLabel)
                             .font(.system(size: camera.manualWBEnabled ? 11 : 14, weight: .semibold))
-                            .foregroundStyle(camera.manualWBEnabled ? Color.yellow : Color.white)
+                            .foregroundStyle(camera.manualWBEnabled ? Color.orange : Color.white)
                             .frame(width: 46, height: 46, alignment: .center)
                             .rotationEffect(rotationAngle)
                             .animation(.easeInOut, value: rotationAngle)
@@ -528,7 +529,7 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
                         Circle().fill(.ultraThinMaterial)
                         Text(wbButtonLabel)
                             .font(.system(size: camera.manualWBEnabled ? 11 : 14, weight: .semibold))
-                            .foregroundStyle(camera.manualWBEnabled ? Color.yellow : Color.white)
+                            .foregroundStyle(camera.manualWBEnabled ? Color.orange : Color.white)
                             .rotationEffect(rotationAngle)
                             .animation(.easeInOut, value: rotationAngle)
                     }
@@ -558,8 +559,8 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
     /// Style 2 focus button (footer, right of the
     /// shutter, above the swap button): text only, like
     /// the white balance button on the left - "AF" in
-    /// white while autofocus is on, "M" in the selected
-    /// yellow once manual. Tapping engages manual focus
+    /// white while autofocus is on, "M" in the house
+    /// orange once manual. Tapping engages manual focus
     /// and pops the focus gauge open on the viewfinder's
     /// RIGHT edge (the wiring is CameraScreen's - see
     /// onFocusButtonTap); the gauge's A detent is the
@@ -579,7 +580,7 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
                     GlassContainer(in: Circle(), level: .clear) {
                         Text(camera.manualFocusEnabled ? "M" : "AF")
                             .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(camera.manualFocusEnabled ? Color.yellow : Color.white)
+                            .foregroundStyle(camera.manualFocusEnabled ? Color.orange : Color.white)
                             .frame(width: 46, height: 46, alignment: .center)
                             .rotationEffect(rotationAngle)
                             .animation(.easeInOut, value: rotationAngle)
@@ -589,7 +590,7 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
                         Circle().fill(.ultraThinMaterial)
                         Text(camera.manualFocusEnabled ? "M" : "AF")
                             .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(camera.manualFocusEnabled ? Color.yellow : Color.white)
+                            .foregroundStyle(camera.manualFocusEnabled ? Color.orange : Color.white)
                             .rotationEffect(rotationAngle)
                             .animation(.easeInOut, value: rotationAngle)
                     }

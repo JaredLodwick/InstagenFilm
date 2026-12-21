@@ -776,7 +776,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 // 2026-12-20 - the circle is how it should
                 // read, and how he remembers it).
                 Circle()
-                    .stroke(reticleLocked ? Color.yellow : Color.white, lineWidth: 1.5)
+                    .stroke(reticleLocked ? Color.orange : Color.white, lineWidth: 1.5)
                     .frame(width: 64, height: 64)
                     .scaleEffect(reticleScale)
                     .opacity(reticleOpacity)
@@ -1665,9 +1665,23 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         let perNotch = gaugePerNotch(kind)
         let scale = gaugeScale(kind)
         let velocity = Double(velocityY) * scale
-        guard abs(velocity) > perNotch * 3 else { return false }
         let start = gaugeValue(kind)
-        let rest = start + velocity / 3.0
+        // The flick must be GOING somewhere: momentum
+        // engages only when the projected travel is at
+        // least four detents. Below that a release is a
+        // placement, and the value stays exactly where
+        // the finger left it. The old gate (velocity
+        // alone, ~15pt/s on the focus gauge's scale)
+        // turned ordinary lift-off velocity noise into
+        // a jump on most releases - Jared's video,
+        // 2026-12-21: pauses at 53%, lands at 34%.
+        let travel = velocity / 3.0
+        guard abs(travel) > perNotch * 4 else { return false }
+        // And a flick never coasts more than 40% of the
+        // gauge's span, however hard the throw.
+        let span = range.upperBound - range.lowerBound
+        let capped = min(span * 0.4, max(-span * 0.4, travel))
+        let rest = start + capped
         let final = min(range.upperBound, max(range.lowerBound, rest))
         gaugeMomentumValue = start
         let token = UUID()
@@ -1911,7 +1925,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     private func gaugePerNotch(_ kind: GaugeKind) -> Double {
         switch kind {
         case .exposure, .iso: return 1.0 / 3.0   // third-stops
-        case .focus: return 0.05
+        case .focus: return 0.025   // 40 steps: a 200pt throw, for control (Jared, 2026-12-21)
         case .whiteBalance: return 50      // Kelvin
         case .grid: return 1
         case .lens: return 1
@@ -1921,7 +1935,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     private func gaugeMajorEvery(_ kind: GaugeKind) -> Int {
         switch kind {
         case .exposure, .iso: return 3           // full stops
-        case .focus: return 4
+        case .focus: return 8                    // majors stay every 0.2 at the finer step
         case .whiteBalance: return 10      // 500K
         case .grid: return 1
         case .lens: return 1
@@ -2169,8 +2183,12 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             // rotated: its length is the same 0.54 of the
             // width it spans (212pt on his phone) and its
             // thickness the same 32, bars centred on the
-            // track axis as his were.
-            let rulerLength = width * 0.54
+            // track axis as his were. Focus runs taller
+            // (Jared, 2026-12-21): its finer detents
+            // spread the range over 200pt of travel, and
+            // the longer ruler shows that travel - the
+            // notch's outer span (2 x 155) seats it.
+            let rulerLength = kind == .focus ? width * 0.78 : width * 0.54
             ZStack {
                 GaugeRuler(
                     value: displayValue,
