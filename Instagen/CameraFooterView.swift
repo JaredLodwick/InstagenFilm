@@ -68,6 +68,10 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
     // owns the behaviour: enable manual WB if needed and
     // pop the temperature gauge open).
     var onWBButtonTap: () -> Void
+    // Style 2 focus button tap (CameraScreen owns the
+    // behaviour: enable manual focus if needed and pop
+    // the focus gauge open on the right edge).
+    var onFocusButtonTap: () -> Void
     var bottomSafeInset: CGFloat
 
     @Binding var isZoomSliderExpanded: Bool
@@ -552,23 +556,23 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
     }
 
     /// Style 2 focus button (footer, right of the
-    /// shutter, above the swap button): there is no
-    /// focus icon, so the button is text - "AF" in
-    /// white while autofocus is on; tapping switches
-    /// to manual, shown as "M" in the selected yellow
-    /// (Jared, 2026-12-21). The radial focus menu that
-    /// will adjust the manual position is the next
-    /// step; this button only flips the mode, through
-    /// the same setManualFocusEnabled the focus gauge's
-    /// Auto step uses, so the two layouts never disagree
-    /// about the state.
+    /// shutter, above the swap button): text only, like
+    /// the white balance button on the left - "AF" in
+    /// white while autofocus is on, "M" in the selected
+    /// yellow once manual. Tapping engages manual focus
+    /// and pops the focus gauge open on the viewfinder's
+    /// RIGHT edge (the wiring is CameraScreen's - see
+    /// onFocusButtonTap); the gauge's A detent is the
+    /// way back to autofocus, and tapping the button
+    /// while the gauge is open closes it (Jared,
+    /// 2026-12-21).
     @ViewBuilder
     private var footerFocusButton: some View {
         Button {
             let generator = UIImpactFeedbackGenerator(style: .medium)
             generator.prepare()
             generator.impactOccurred()
-            camera.setManualFocusEnabled(!camera.manualFocusEnabled)
+            onFocusButtonTap()
         } label: {
             Group {
                 if #available(iOS 18.0, *) {

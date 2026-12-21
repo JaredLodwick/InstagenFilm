@@ -333,26 +333,35 @@ private struct InverseRoundedRectMask: View, Animatable {
     var leftNotchDepth: CGFloat = 0
     var leftOuterHalfHeight: CGFloat = 20
     var leftInnerHalfHeight: CGFloat = 5
+    var rightNotchDepth: CGFloat = 0
+    var rightOuterHalfHeight: CGFloat = 20
+    var rightInnerHalfHeight: CGFloat = 5
 
-    // Animate Y, Height, bottom corner radius, both notches'
-    // depths and half-extents
-    var animatableData: AnimatablePair<AnimatablePair<AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, CGFloat>>, AnimatablePair<CGFloat, CGFloat>>, AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>>> {
+    // Animate Y, Height, bottom corner radius, all three
+    // notches' depths and half-extents
+    var animatableData: AnimatablePair<AnimatablePair<AnimatablePair<AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, CGFloat>>, AnimatablePair<CGFloat, CGFloat>>, AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>>>, AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>>> {
         get {
             AnimatablePair(
-                AnimatablePair(AnimatablePair(AnimatablePair(rect.origin.y, rect.size.height), AnimatablePair(bottomCornerRadius, notchDepth)), AnimatablePair(outerHalfWidth, innerHalfWidth)),
-                AnimatablePair(leftNotchDepth, AnimatablePair(leftOuterHalfHeight, leftInnerHalfHeight))
+                AnimatablePair(
+                    AnimatablePair(AnimatablePair(AnimatablePair(rect.origin.y, rect.size.height), AnimatablePair(bottomCornerRadius, notchDepth)), AnimatablePair(outerHalfWidth, innerHalfWidth)),
+                    AnimatablePair(leftNotchDepth, AnimatablePair(leftOuterHalfHeight, leftInnerHalfHeight))
+                ),
+                AnimatablePair(rightNotchDepth, AnimatablePair(rightOuterHalfHeight, rightInnerHalfHeight))
             )
         }
         set {
-            rect.origin.y = newValue.first.first.first.first
-            rect.size.height = newValue.first.first.first.second
-            bottomCornerRadius = newValue.first.first.second.first
-            notchDepth = newValue.first.first.second.second
-            outerHalfWidth = newValue.first.second.first
-            innerHalfWidth = newValue.first.second.second
-            leftNotchDepth = newValue.second.first
-            leftOuterHalfHeight = newValue.second.second.first
-            leftInnerHalfHeight = newValue.second.second.second
+            rect.origin.y = newValue.first.first.first.first.first
+            rect.size.height = newValue.first.first.first.first.second
+            bottomCornerRadius = newValue.first.first.first.second.first
+            notchDepth = newValue.first.first.first.second.second
+            outerHalfWidth = newValue.first.first.second.first
+            innerHalfWidth = newValue.first.first.second.second
+            leftNotchDepth = newValue.first.second.first
+            leftOuterHalfHeight = newValue.first.second.second.first
+            leftInnerHalfHeight = newValue.first.second.second.second
+            rightNotchDepth = newValue.second.first
+            rightOuterHalfHeight = newValue.second.second.first
+            rightInnerHalfHeight = newValue.second.second.second
         }
     }
 
@@ -369,7 +378,10 @@ private struct InverseRoundedRectMask: View, Animatable {
                 innerHalfWidth: innerHalfWidth,
                 leftNotchDepth: leftNotchDepth,
                 leftOuterHalfHeight: leftOuterHalfHeight,
-                leftInnerHalfHeight: leftInnerHalfHeight
+                leftInnerHalfHeight: leftInnerHalfHeight,
+                rightNotchDepth: rightNotchDepth,
+                rightOuterHalfHeight: rightOuterHalfHeight,
+                rightInnerHalfHeight: rightInnerHalfHeight
             ).path(in: cutoutRect)
 
             Path { p in
@@ -899,7 +911,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     }
 
     @ViewBuilder
-    private func viewFinderCutoutOverlay(width: CGFloat, height: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat, glassOuterCornerRadius: CGFloat, slideUpDistance: CGFloat, bottomCornerRadius: CGFloat, safeAreaTop: CGFloat = 0, notchDepth: CGFloat = 0, notchWidthFraction: CGFloat = 0.65, outerHalfWidth: CGFloat = 155, innerHalfWidth: CGFloat = 90, leftNotchDepth: CGFloat = 0, leftOuterHalfHeight: CGFloat = 20, leftInnerHalfHeight: CGFloat = 5) -> some View {
+    private func viewFinderCutoutOverlay(width: CGFloat, height: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat, glassOuterCornerRadius: CGFloat, slideUpDistance: CGFloat, bottomCornerRadius: CGFloat, safeAreaTop: CGFloat = 0, notchDepth: CGFloat = 0, notchWidthFraction: CGFloat = 0.65, outerHalfWidth: CGFloat = 155, innerHalfWidth: CGFloat = 90, leftNotchDepth: CGFloat = 0, leftOuterHalfHeight: CGFloat = 20, leftInnerHalfHeight: CGFloat = 5, rightNotchDepth: CGFloat = 0, rightOuterHalfHeight: CGFloat = 20, rightInnerHalfHeight: CGFloat = 5) -> some View {
         let shiftedCutoutY = viewFinderTop + safeAreaTop - styleMenuProgress * slideUpDistance
         let shiftedCutoutRect = CGRect(x: 0, y: shiftedCutoutY, width: width, height: viewFinderHeight)
 
@@ -920,7 +932,10 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 innerHalfWidth: innerHalfWidth,
                 leftNotchDepth: leftNotchDepth,
                 leftOuterHalfHeight: leftOuterHalfHeight,
-                leftInnerHalfHeight: leftInnerHalfHeight
+                leftInnerHalfHeight: leftInnerHalfHeight,
+                rightNotchDepth: rightNotchDepth,
+                rightOuterHalfHeight: rightOuterHalfHeight,
+                rightInnerHalfHeight: rightInnerHalfHeight
             )
         )
         .overlay {
@@ -937,6 +952,9 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 leftNotchDepth: leftNotchDepth,
                 leftOuterHalfHeight: leftOuterHalfHeight,
                 leftInnerHalfHeight: leftInnerHalfHeight,
+                rightNotchDepth: rightNotchDepth,
+                rightOuterHalfHeight: rightOuterHalfHeight,
+                rightInnerHalfHeight: rightInnerHalfHeight,
                 parameters: liquidMetalEdgeParams
             )
             .position(x: shiftedCutoutRect.midX, y: shiftedCutoutRect.midY)
@@ -2206,7 +2224,12 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             .onChange(of: gaugeMomentumValue) { _, newValue in
                 if let newValue { applyMomentumValue(kind, newValue) }
             }
-            .position(x: 24, y: centerY)
+            // Style 2's focus gauge mirrors to the RIGHT
+            // edge (Jared, 2026-12-21): the ruler itself
+            // is symmetric - centred bars, centred A - so
+            // only the seat moves; the scrub is vertical
+            // and unchanged, A detent still at the bottom.
+            .position(x: (kind == .focus && controlLayout == 2) ? width - 24 : 24, y: centerY)
             .zIndex(6)
             .allowsHitTesting(gaugePinned)
             .opacity(gaugeContentsOpacity)
@@ -2230,8 +2253,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             .font(.system(size: 16, weight: .bold, design: .rounded))
             .foregroundStyle(.white)
             .shadow(color: .black.opacity(0.45), radius: 3, x: 0, y: 1)
-            .frame(width: 180, alignment: .leading)
-            .position(x: 60 + 90, y: centerY)
+            .frame(width: 180, alignment: (kind == .focus && controlLayout == 2) ? .trailing : .leading)
+            .position(x: (kind == .focus && controlLayout == 2) ? width - 150 : 60 + 90, y: centerY)
             .zIndex(6)
             .allowsHitTesting(false)
             .opacity(gaugeContentsOpacity)
@@ -2585,6 +2608,26 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                         openGauge(.whiteBalance, pinned: true)
                     }
                 },
+                onFocusButtonTap: {
+                    // Style 2's focus button: the white
+                    // balance pattern mirrored - tapping
+                    // with the gauge open closes it;
+                    // otherwise manual focus engages (if
+                    // it was auto) and the focus gauge
+                    // pops open, pinned, on the RIGHT edge
+                    // (gaugeContents seats it there under
+                    // Style 2); the A detent inside it is
+                    // the way back to autofocus (Jared,
+                    // 2026-12-21).
+                    if activeGauge == .focus {
+                        closeGauge()
+                    } else {
+                        if !camera.manualFocusEnabled {
+                            camera.setManualFocusEnabled(true)
+                        }
+                        openGauge(.focus, pinned: true)
+                    }
+                },
                 bottomSafeInset: bottomSafeInset,
                 isZoomSliderExpanded: $isZoomSliderExpanded,
                 isZoomNotchDepthExpanded: $isZoomNotchDepthExpanded,
@@ -2803,9 +2846,12 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 notchWidthFraction: 0.80,
                 outerHalfWidth: (isGaugeBottomNotchWidthExpanded || isZoomNotchWidthExpanded) ? 155 : 20,
                 innerHalfWidth: (isGaugeBottomNotchWidthExpanded || isZoomNotchWidthExpanded) ? 90 : 5,
-                leftNotchDepth: isGaugeNotchDepthExpanded ? 48 : 0,
-                leftOuterHalfHeight: isGaugeNotchWidthExpanded ? (lastGaugeKind == .grid ? 110 : 155) : 20,
-                leftInnerHalfHeight: isGaugeNotchWidthExpanded ? (lastGaugeKind == .grid ? 58 : 90) : 5
+                leftNotchDepth: isGaugeNotchDepthExpanded && !(controlLayout == 2 && lastGaugeKind == .focus) ? 48 : 0,
+                leftOuterHalfHeight: isGaugeNotchWidthExpanded && !(controlLayout == 2 && lastGaugeKind == .focus) ? (lastGaugeKind == .grid ? 110 : 155) : 20,
+                leftInnerHalfHeight: isGaugeNotchWidthExpanded && !(controlLayout == 2 && lastGaugeKind == .focus) ? (lastGaugeKind == .grid ? 58 : 90) : 5,
+                rightNotchDepth: isGaugeNotchDepthExpanded && controlLayout == 2 && lastGaugeKind == .focus ? 48 : 0,
+                rightOuterHalfHeight: isGaugeNotchWidthExpanded && controlLayout == 2 && lastGaugeKind == .focus ? 155 : 20,
+                rightInnerHalfHeight: isGaugeNotchWidthExpanded && controlLayout == 2 && lastGaugeKind == .focus ? 90 : 5
             )
 
             viewFinderGuideOverlay(
@@ -2859,9 +2905,10 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             }
 
             // The open gauge's contents, seated in the
-            // left-edge notch - except the lens gauge
-            // under Style 2, which runs horizontally
-            // along the viewfinder's bottom edge.
+            // left-edge notch - except under Style 2,
+            // where the lens gauge runs horizontally
+            // along the viewfinder's bottom edge and the
+            // focus gauge seats in the right-edge notch.
             if let kind = activeGauge {
                 if kind == .lens && controlLayout == 2 {
                     horizontalLensContents(width: width, viewFinderTop: viewFinderTop, viewFinderHeight: viewFinderHeight)

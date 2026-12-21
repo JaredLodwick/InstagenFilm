@@ -2,10 +2,12 @@ import SwiftUI
 
 /// Rounded rectangle with optional smooth notch bumps protruding
 /// INTO the shape interior: one on the bottom edge (the zoom
-/// ruler's seat) and one on the left edge at vertical centre
-/// (the side controls' option gauge, Jared 2026-12-19). When
-/// used as a cutout mask, a notch area becomes opaque matte
-/// material protruding into the viewfinder.
+/// ruler's seat), one on the left edge at vertical centre
+/// (the side controls' option gauge, Jared 2026-12-19), and one
+/// on the right edge at vertical centre - the mirror of the
+/// left, added for Style 2's focus gauge (Jared, 2026-12-21).
+/// When used as a cutout mask, a notch area becomes opaque
+/// matte material protruding into the viewfinder.
 struct ViewfinderNotchedShape: Shape, InsettableShape, Animatable {
     var cornerRadius: CGFloat
     var bottomCornerRadius: CGFloat
@@ -17,6 +19,9 @@ struct ViewfinderNotchedShape: Shape, InsettableShape, Animatable {
     var leftNotchDepth: CGFloat
     var leftOuterHalfHeight: CGFloat
     var leftInnerHalfHeight: CGFloat
+    var rightNotchDepth: CGFloat
+    var rightOuterHalfHeight: CGFloat
+    var rightInnerHalfHeight: CGFloat
     private var insetAmount: CGFloat = 0
 
     init(
@@ -29,7 +34,10 @@ struct ViewfinderNotchedShape: Shape, InsettableShape, Animatable {
         innerHalfWidth: CGFloat = 90,
         leftNotchDepth: CGFloat = 0,
         leftOuterHalfHeight: CGFloat = 20,
-        leftInnerHalfHeight: CGFloat = 5
+        leftInnerHalfHeight: CGFloat = 5,
+        rightNotchDepth: CGFloat = 0,
+        rightOuterHalfHeight: CGFloat = 20,
+        rightInnerHalfHeight: CGFloat = 5
     ) {
         self.cornerRadius = cornerRadius
         self.bottomCornerRadius = bottomCornerRadius
@@ -41,22 +49,31 @@ struct ViewfinderNotchedShape: Shape, InsettableShape, Animatable {
         self.leftNotchDepth = leftNotchDepth
         self.leftOuterHalfHeight = leftOuterHalfHeight
         self.leftInnerHalfHeight = leftInnerHalfHeight
+        self.rightNotchDepth = rightNotchDepth
+        self.rightOuterHalfHeight = rightOuterHalfHeight
+        self.rightInnerHalfHeight = rightInnerHalfHeight
     }
 
-    var animatableData: AnimatablePair<AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>>, AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>>> {
+    var animatableData: AnimatablePair<AnimatablePair<AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>>, AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>>>, AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>>> {
         get {
             AnimatablePair(
-                AnimatablePair(notchDepth, AnimatablePair(outerHalfWidth, innerHalfWidth)),
-                AnimatablePair(leftNotchDepth, AnimatablePair(leftOuterHalfHeight, leftInnerHalfHeight))
+                AnimatablePair(
+                    AnimatablePair(notchDepth, AnimatablePair(outerHalfWidth, innerHalfWidth)),
+                    AnimatablePair(leftNotchDepth, AnimatablePair(leftOuterHalfHeight, leftInnerHalfHeight))
+                ),
+                AnimatablePair(rightNotchDepth, AnimatablePair(rightOuterHalfHeight, rightInnerHalfHeight))
             )
         }
         set {
-            notchDepth = newValue.first.first
-            outerHalfWidth = newValue.first.second.first
-            innerHalfWidth = newValue.first.second.second
-            leftNotchDepth = newValue.second.first
-            leftOuterHalfHeight = newValue.second.second.first
-            leftInnerHalfHeight = newValue.second.second.second
+            notchDepth = newValue.first.first.first
+            outerHalfWidth = newValue.first.first.second.first
+            innerHalfWidth = newValue.first.first.second.second
+            leftNotchDepth = newValue.first.second.first
+            leftOuterHalfHeight = newValue.first.second.second.first
+            leftInnerHalfHeight = newValue.first.second.second.second
+            rightNotchDepth = newValue.second.first
+            rightOuterHalfHeight = newValue.second.second.first
+            rightInnerHalfHeight = newValue.second.second.second
         }
     }
 
@@ -74,6 +91,7 @@ struct ViewfinderNotchedShape: Shape, InsettableShape, Animatable {
         let maxY = rect.maxY - inset
         let depth = max(0, notchDepth)
         let leftDepth = max(0, leftNotchDepth)
+        let rightDepth = max(0, rightNotchDepth)
 
         let topR = max(0, cornerRadius - inset)
         let botR = max(0, bottomCornerRadius - inset)
@@ -108,6 +126,44 @@ struct ViewfinderNotchedShape: Shape, InsettableShape, Animatable {
                 center: CGPoint(x: maxX - topR, y: minY + topR),
                 radius: topR, startAngle: .degrees(-90), endAngle: .degrees(0), clockwise: false
             )
+
+            if rightDepth > 0.01 {
+                // The right-edge notch: the left notch's
+                // S-curve bump mirrored, centred vertically,
+                // protruding LEFT into the interior. Drawn
+                // while travelling DOWN the right edge.
+                let centerY = (minY + maxY) / 2
+                let effectiveRightOuter = rightOuterHalfHeight - inset
+                let effectiveRightInner = rightInnerHalfHeight - inset
+                let notchTopY = centerY - effectiveRightOuter
+                let notchBottomY = centerY + effectiveRightOuter
+                let ceilingTopY = centerY - effectiveRightInner
+                let ceilingBottomY = centerY + effectiveRightInner
+                let curveH = effectiveRightOuter - effectiveRightInner
+                let ceilingX = maxX - rightDepth
+
+                // Right edge down to the notch entry (top side)
+                p.addLine(to: CGPoint(x: maxX, y: notchTopY))
+
+                // Upper S-curve: from the edge DOWN-in to
+                // the ceiling (vertical tangents at both ends)
+                p.addCurve(
+                    to: CGPoint(x: ceilingX, y: ceilingTopY),
+                    control1: CGPoint(x: maxX, y: notchTopY + curveH * k),
+                    control2: CGPoint(x: ceilingX, y: ceilingTopY - curveH * k)
+                )
+
+                // The notch's inner edge (ceiling), going down
+                p.addLine(to: CGPoint(x: ceilingX, y: ceilingBottomY))
+
+                // Lower S-curve: from the ceiling back
+                // DOWN-out to the edge
+                p.addCurve(
+                    to: CGPoint(x: maxX, y: notchBottomY),
+                    control1: CGPoint(x: ceilingX, y: ceilingBottomY + curveH * k),
+                    control2: CGPoint(x: maxX, y: notchBottomY - curveH * k)
+                )
+            }
 
             // Right edge down to bottom-right corner
             p.addLine(to: CGPoint(x: maxX, y: maxY - botR))
