@@ -335,7 +335,8 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
                         self.depthDataOutput.connection(with: .depthData)?.isEnabled = false
                     }
                 }
-                AppLogger.shared.log(.info, "Layers", "config: layerVideo in session=\(self.session.outputs.contains(self.layerVideoOutput)), depth in session=\(self.session.outputs.contains(self.depthDataOutput)), format depth formats=\(device.activeFormat.supportedDepthDataFormats.count)")
+                let depthCapableFormats = device.formats.filter { !$0.supportedDepthDataFormats.isEmpty }.count
+                AppLogger.shared.log(.info, "Layers", "config: layerVideo in session=\(self.session.outputs.contains(self.layerVideoOutput)), depth in session=\(self.session.outputs.contains(self.depthDataOutput)), device=\(device.deviceType.rawValue), active format depth formats=\(device.activeFormat.supportedDepthDataFormats.count), depth-capable formats on device=\(depthCapableFormats)/\(device.formats.count)")
                 self.layerSampler.orientationProvider = { [weak self] in
                     (self?.currentVideoRotationAngle() ?? 90, self?.isUsingFrontCamera ?? false)
                 }

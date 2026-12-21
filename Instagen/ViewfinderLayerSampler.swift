@@ -107,19 +107,22 @@ final class ViewfinderLayerSampler: NSObject, AVCaptureVideoDataOutputSampleBuff
 
         guard let edges = CIFilter(name: "CIEdges", parameters: [
             kCIInputImageKey: frame,
-            kCIInputIntensityKey: 2.5
+            kCIInputIntensityKey: 1.0
         ])?.outputImage else { return }
 
-        // Threshold: strength * 8 - 3.2, clamped by the
-        // render - soft focus stays invisible, genuinely
-        // sharp edges saturate to full.
+        // Threshold: (strength - 0.05) * 4, clamped by
+        // the render. Measured on device (Dec 20): with
+        // the first cut's *8 - 3.2 the mask's max alpha
+        // was 0 - CIEdges values in a real room sit under
+        // 0.4, so the floor is 0.05 and full strength
+        // arrives at 0.30.
         guard let thresholded = CIFilter(name: "CIColorMatrix", parameters: [
             kCIInputImageKey: edges,
-            "inputRVector": CIVector(x: 8, y: 0, z: 0, w: 0),
-            "inputGVector": CIVector(x: 0, y: 8, z: 0, w: 0),
-            "inputBVector": CIVector(x: 0, y: 0, z: 8, w: 0),
+            "inputRVector": CIVector(x: 4, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: 4, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: 4, w: 0),
             "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
-            "inputBiasVector": CIVector(x: -3.2, y: -3.2, z: -3.2, w: 0)
+            "inputBiasVector": CIVector(x: -0.2, y: -0.2, z: -0.2, w: 0)
         ])?.outputImage else { return }
 
         // Move the strength into the alpha channel, then
@@ -146,21 +149,31 @@ final class ViewfinderLayerSampler: NSObject, AVCaptureVideoDataOutputSampleBuff
                 AppLogger.shared.log(.info, "Layers", "peaking: first frame processed, mask \(cgImage.width)x\(cgImage.height)")
             }
             if peakingFrameCount % 60 == 0 {
-                // What did the threshold let through? Scan
-                // a small render of the mask for its max
-                // alpha: 0 means the threshold is eating
-                // every edge in this light.
+                // What did the threshold let through, and
+                // what did CIEdges emit in the first place?
+                // Scan small renders of both: the mask's max
+                // alpha and the raw edges' max value.
+                var maxAlpha: UInt8 = 0
                 let probe = mask.transformed(by: CGAffineTransform(scaleX: 0.1, y: 0.1))
                 if let small = render(probe),
                    let data = small.dataProvider?.data,
                    let bytes = CFDataGetBytePtr(data) {
                     let count = CFDataGetLength(data) / 4
-                    var maxAlpha: UInt8 = 0
                     for i in 0..<count {
                         maxAlpha = max(maxAlpha, bytes[i * 4 + 3])
                     }
-                    AppLogger.shared.log(.info, "Layers", "peaking: frame \(peakingFrameCount), mask max alpha=\(maxAlpha)")
                 }
+                var maxEdge: UInt8 = 0
+                let edgeProbe = edges.transformed(by: CGAffineTransform(scaleX: 0.1, y: 0.1))
+                if let small = render(edgeProbe),
+                   let data = small.dataProvider?.data,
+                   let bytes = CFDataGetBytePtr(data) {
+                    let count = CFDataGetLength(data) / 4
+                    for i in 0..<count {
+                        maxEdge = max(maxEdge, bytes[i * 4])
+                    }
+                }
+                AppLogger.shared.log(.info, "Layers", "peaking: frame \(peakingFrameCount), edges max=\(maxEdge), mask max alpha=\(maxAlpha)")
             }
         }
     }
