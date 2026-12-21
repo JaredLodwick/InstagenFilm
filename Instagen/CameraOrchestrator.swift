@@ -126,6 +126,13 @@ final class CameraOrchestrator: NSObject, CameraCoordinating {
     @MainActor @Published var loadedStockID: FilmStockID {
         didSet {
             UserDefaults.standard.set(loadedStockID.rawValue, forKey: Self.loadedStockDefaultsKey)
+            // The film is the ISO selector: push the new
+            // stock's rating to the engine (it re-pins the
+            // auto path itself), and on the manual path
+            // re-apply so the dialled exposure carries the
+            // new film's ISO.
+            cameraEngine.setFilmISO(loadedStockID.ratedISO)
+            if manualExposureEnabled { applyManualExposure() }
         }
     }
 
@@ -262,6 +269,11 @@ final class CameraOrchestrator: NSObject, CameraCoordinating {
     // MARK: Lifecycle
     func onAppear() {
         AppLogger.shared.log(.info, "Camera", "CameraOrchestrator appeared")
+        // Seed the engine's film ISO before the session
+        // configures its first device (the pin applies at
+        // activation; on later appears this re-pins the
+        // running auto path).
+        cameraEngine.setFilmISO(loadedStockID.ratedISO)
 
         if isRunningInPreview {
             // Avoid hardware/network work in Xcode previews.
@@ -323,7 +335,9 @@ final class CameraOrchestrator: NSObject, CameraCoordinating {
             // starts from a sane exposure, and learn the
             // active format's ranges for the panel's sliders.
             if let state = cameraEngine.manualControlState() {
-                manualISO = state.iso
+                // The ISO is the film's now - manual
+                // exposure dials the shutter only.
+                manualISO = loadedStockID.ratedISO
                 manualShutterSeconds = state.exposureSeconds
                 manualISORange = state.minISO...state.maxISO
                 manualShutterRange = state.minExposureSeconds...state.maxExposureSeconds
@@ -338,7 +352,10 @@ final class CameraOrchestrator: NSObject, CameraCoordinating {
     @MainActor
     func applyManualExposure() {
         guard manualExposureEnabled else { return }
-        cameraEngine.setManualExposure(iso: manualISO, seconds: manualShutterSeconds)
+        // The ISO parameter is always the loaded film's
+        // rating (kept in manualISO for the panel state).
+        manualISO = loadedStockID.ratedISO
+        cameraEngine.setManualExposure(iso: loadedStockID.ratedISO, seconds: manualShutterSeconds)
     }
 
     @MainActor

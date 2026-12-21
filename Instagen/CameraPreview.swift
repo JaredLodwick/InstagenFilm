@@ -1113,17 +1113,14 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 gaugeButton(kind: .exposure, systemImage: "camera.aperture",
                             lit: camera.manualExposureEnabled || activeGauge == .exposure,
                             label: "Exposure controls")
-                // Manual ISO: its gauge is the ISO ruler
-                // (third-stops over the device's real ISO
-                // range) with an Auto step. ISO and shutter
-                // share the one manual exposure mode - the
-                // hardware sets them together - so the Auto
-                // step on either gauge returns exposure as a
-                // whole to auto. Lit on the same terms as
-                // the shutter button.
-                gaugeButton(kind: .iso, systemImage: "",
-                            lit: camera.manualExposureEnabled || activeGauge == .iso,
-                            label: "ISO controls", text: "ISO")
+                // No ISO button (Jared, 2026-12-21, both
+                // layout styles): the ISO is the loaded
+                // film's rated ISO now - the engine pins it
+                // on the auto path and the manual path
+                // alike, and the shutter gauge dials the
+                // shutter only. The ISO gauge machinery
+                // stays in the gauge system, unreachable,
+                // like the grid gauge's.
                 if controlLayout == 1 {
                     // Manual focus: its gauge is the lens
                     // ruler with an Auto step. Lit while focus
@@ -1132,13 +1129,18 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                                 lit: camera.manualFocusEnabled || activeGauge == .focus,
                                 label: "Focus controls")
                 }
-                // Manual white balance: its gauge is the
-                // temperature ruler with an Auto step. Lit
-                // while white balance is manual or its
-                // gauge is open.
-                gaugeButton(kind: .whiteBalance, systemImage: "thermometer.sun",
-                            lit: camera.manualWBEnabled || activeGauge == .whiteBalance,
-                            label: "White balance controls")
+                if controlLayout == 1 {
+                    // Manual white balance (Style 1 only -
+                    // under Style 2 the white balance button
+                    // lives in the camera footer and opens
+                    // this same gauge): its gauge is the
+                    // temperature ruler with an Auto step. Lit
+                    // while white balance is manual or its
+                    // gauge is open.
+                    gaugeButton(kind: .whiteBalance, systemImage: "thermometer.sun",
+                                lit: camera.manualWBEnabled || activeGauge == .whiteBalance,
+                                label: "White balance controls")
+                }
                 if controlLayout == 1 {
                     // Zoom / lens selection (Style 1 only -
                     // under Style 2 the lens button lives in
@@ -1451,6 +1453,56 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         distance <= 96 ? 1 : max(0, 1 - Double(distance - 96) / 28)
     }
 
+    /// The horizontal stream's position for a drag
+    /// (Style 2's lens bar): the mirror of the vertical
+    /// stream - options ascend left to right (.5x, 1x,
+    /// 5x), the strip moves WITH the finger, so dragging
+    /// left walks toward the longer lenses and the
+    /// position runs opposite the translation. Same
+    /// sign-symmetric rubber band past the ends.
+    private func discreteScrubPositionX(start: Int, count: Int, translationWidth: CGFloat) -> Double {
+        guard count > 1 else { return Double(start) }
+        let raw = Double(start) - Double(translationWidth / gaugeDiscretePitch)
+        let clamped = min(max(raw, 0), Double(count - 1))
+        let over = raw - clamped
+        guard over != 0 else { return clamped }
+        let strained = Double(rubberBand(CGFloat(abs(over)) * gaugeDiscretePitch) / gaugeDiscretePitch)
+        return clamped + (over > 0 ? strained : -strained)
+    }
+
+    /// Scrub the horizontal lens bar: 1:1 with the
+    /// finger, the lens switching live as each option
+    /// crosses the centre - applyDiscreteSelection is
+    /// the same path the vertical stream uses.
+    private func scrubHorizontalLens(translationWidth: CGFloat) {
+        guard translationWidth.isFinite else { return }
+        gaugeLastDragActivity = Date()
+        scheduleGaugeAutoClose()
+        let count = camera.lensOptionCount
+        guard count > 0 else { return }
+        let position = discreteScrubPositionX(start: gaugeDragStartLens, count: count, translationWidth: translationWidth)
+        gaugeDiscretePosition = position
+        applyDiscreteSelection(.lens, min(count - 1, max(0, Int(position.rounded()))))
+    }
+
+    /// Release of a horizontal lens drag: the flick's
+    /// projection picks the landing option (the
+    /// vertical endGaugeDrag's discrete branch with the
+    /// horizontal sign), the stream settles centred on
+    /// it, and the idle auto-close takes the bar.
+    private func endHorizontalLensDrag(velocityX: CGFloat) {
+        gaugeDragCaptured = false
+        gaugeScrubValue = nil
+        if let position = gaugeDiscretePosition {
+            let count = max(camera.lensOptionCount, 1)
+            let projected = position - Double(velocityX / gaugeDiscretePitch) / 3
+            let target = min(count - 1, max(0, Int(projected.rounded())))
+            applyDiscreteSelection(.lens, target)
+            settleDiscreteStream(to: target)
+        }
+        scheduleGaugeAutoClose()
+    }
+
     /// While a gauge menu is open, a vertical drag
     /// anywhere on the viewfinder scrubs that gauge:
     /// the same begin / scrub / end the notch, the stack
@@ -1461,6 +1513,10 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// 2026-12-20).
     private func routeViewfinderPanToGauge(phase: ViewfinderPanPhase, translationY: CGFloat, velocityY: CGFloat) {
         guard let kind = activeGauge else { return }
+        // Style 2's lens control is the horizontal bar:
+        // vertical viewfinder pans do not drive it (its
+        // own button's horizontal drag does).
+        if kind == .lens && controlLayout == 2 { return }
         switch phase {
         case .began, .changed:
             if !gaugeDragCaptured { beginGaugeDrag(kind) }
@@ -2157,6 +2213,99 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             .transition(.opacity)
     }
 
+    /// Style 2's lens button (Jared, 2026-12-21):
+    /// bottom centre of the viewfinder, right above the
+    /// shutter - where the zoom control used to live.
+    /// The stack zoom button's gestures, re-aimed
+    /// horizontally: tap cycles the lenses; press and
+    /// drag opens the horizontal lens bar along the
+    /// viewfinder's bottom edge and scrubs it; press
+    /// and hold pins the bar open for tap-to-pick. The
+    /// button fades while its bar is open (the bar's
+    /// centred option sits exactly where the button
+    /// was) and while recording.
+    @ViewBuilder
+    private func style2ZoomButton(width: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat) -> some View {
+        GlassContainer(in: Circle(), level: .clear) {
+            Text(zoomLabel)
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(.primary)
+                .frame(width: 44, height: 44)
+                .rotationEffect(rotationAngle)
+                .animation(.easeInOut, value: rotationAngle)
+        }
+        .frame(width: 44, height: 44)
+        .contentShape(Circle())
+        .onTapGesture {
+            let generator = UIImpactFeedbackGenerator(style: .medium)
+            generator.prepare()
+            generator.impactOccurred()
+            camera.cycleLens()
+        }
+        .gesture(
+            DragGesture(minimumDistance: 12)
+                .onChanged { value in
+                    if activeGauge != .lens { openGauge(.lens, pinned: false) }
+                    if !gaugeDragCaptured { beginGaugeDrag(.lens) }
+                    scrubHorizontalLens(translationWidth: value.translation.width)
+                }
+                .onEnded { value in
+                    endHorizontalLensDrag(velocityX: value.velocity.width)
+                }
+        )
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.3)
+                .onEnded { _ in
+                    let generator = UIImpactFeedbackGenerator(style: .medium)
+                    generator.prepare()
+                    generator.impactOccurred()
+                    openGauge(.lens, pinned: true)
+                }
+        )
+        .position(x: width / 2, y: viewFinderTop + viewFinderHeight - 34)
+        .zIndex(6)
+        .opacity(camera.isRecordingVideo || activeGauge == .lens ? 0 : 1)
+        .allowsHitTesting(!camera.isRecordingVideo && activeGauge != .lens)
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel("Zoom")
+    }
+
+    /// Style 2's lens bar: the current discrete stream
+    /// menu laid horizontally along the viewfinder's
+    /// bottom edge (Jared, 2026-12-21 - the same stream
+    /// as the left-edge notch version, reoriented). A
+    /// glass capsule track centred on the zoom button's
+    /// spot; the options stream through its centre,
+    /// ascending left to right, moving 1:1 with the
+    /// drag; the centred option is the selected lens,
+    /// switched live. Cells are the notch stream's own
+    /// lensGaugeCell, tap-to-pick included for the
+    /// pinned state.
+    @ViewBuilder
+    private func horizontalLensBar(width: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat) -> some View {
+        let position = discreteDisplayPosition(.lens)
+        let centerY = viewFinderTop + viewFinderHeight - 34
+        ZStack {
+            GlassContainer(in: Capsule(), level: .clear) {
+                Color.clear.frame(width: 310, height: 64)
+            }
+            .position(x: width / 2, y: centerY)
+
+            ForEach(lensOptions.indices, id: \.self) { index in
+                let x = width / 2 + (CGFloat(index) - CGFloat(position)) * gaugeDiscretePitch
+                lensGaugeCell(index: index)
+                    .position(x: x, y: centerY)
+                    .opacity(discreteCellFade(distance: abs(x - width / 2)))
+                    .allowsHitTesting(abs(x - width / 2) < 100)
+            }
+        }
+        .zIndex(6)
+        .allowsHitTesting(gaugePinned)
+        .opacity(gaugeContentsOpacity)
+        .transition(.opacity)
+    }
+
     // The PRINT PREVIEW badge that used to pin to the
     // viewfinder's top-left was removed Dec 16, 2026 (Jared:
     // no label announcing the preview state; the eye toggle's
@@ -2392,6 +2541,25 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 },
                 openRoll: {
                     openRoll()
+                },
+                onWBButtonTap: {
+                    // Style 2's white balance button:
+                    // tapping with the gauge open closes
+                    // it; otherwise manual white balance
+                    // engages (if it was auto) and the
+                    // temperature gauge pops open, pinned,
+                    // on the left edge - scrub it with
+                    // viewfinder drags or its own ruler,
+                    // pick the A detent inside it to go
+                    // back to auto (Jared, 2026-12-21).
+                    if activeGauge == .whiteBalance {
+                        closeGauge()
+                    } else {
+                        if !camera.manualWBEnabled {
+                            camera.setManualWBEnabled(true)
+                        }
+                        openGauge(.whiteBalance, pinned: true)
+                    }
                 },
                 bottomSafeInset: bottomSafeInset,
                 isZoomSliderExpanded: $isZoomSliderExpanded,
@@ -2667,9 +2835,22 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             }
 
             // The open gauge's contents, seated in the
-            // left-edge notch.
+            // left-edge notch - except the lens gauge
+            // under Style 2, which runs horizontally
+            // along the viewfinder's bottom edge.
             if let kind = activeGauge {
-                gaugeContents(kind: kind, width: width, viewFinderTop: viewFinderTop, viewFinderHeight: viewFinderHeight)
+                if kind == .lens && controlLayout == 2 {
+                    horizontalLensBar(width: width, viewFinderTop: viewFinderTop, viewFinderHeight: viewFinderHeight)
+                } else {
+                    gaugeContents(kind: kind, width: width, viewFinderTop: viewFinderTop, viewFinderHeight: viewFinderHeight)
+                }
+            }
+
+            // Style 2's lens button: bottom centre of
+            // the viewfinder, right above the shutter
+            // (where the zoom control used to live).
+            if controlLayout == 2 {
+                style2ZoomButton(width: width, viewFinderTop: viewFinderTop, viewFinderHeight: viewFinderHeight)
             }
 
 

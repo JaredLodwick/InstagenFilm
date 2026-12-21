@@ -185,6 +185,36 @@ public enum FilmStockID: String, Codable, CaseIterable, Identifiable {
     }
 
     public var displayName: String { stock.name }
+
+    /// The stock's rated (box) ISO. The camera pins its
+    /// capture ISO to the loaded stock's rating - the
+    /// film IS the ISO selector (Jared, 2026-12-21: on a
+    /// film camera you set the ISO to match your film;
+    /// auto ISO is a digital-camera thing). Marquee and
+    /// Technoir carry no number in their names: Marquee
+    /// is rated 500 and Technoir 400 (Apollo's picks -
+    /// Jared to correct).
+    public var ratedISO: Float {
+        switch self {
+        case .trueColor160: return 160
+        case .glacier200D: return 200
+        case .vesper640T: return 640
+        case .verity640: return 640
+        case .tungsten800T: return 800
+        case .marquee: return 500
+        case .verdant400D: return 400
+        case .solstice400D: return 400
+        case .solana100D: return 100
+        case .ember250D: return 250
+        case .impossible640T: return 640
+        case .blush320T: return 320
+        case .keepsake400: return 400
+        case .argent400: return 400
+        case .technoirBW: return 400
+        case .carbon1600: return 1600
+        case .umber200: return 200
+        }
+    }
 }
 
 // MARK: - Shot

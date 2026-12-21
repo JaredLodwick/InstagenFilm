@@ -64,6 +64,10 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
     var onStartVideo: () -> Void
     var onStopVideo: () -> Void
     var openRoll: () -> Void
+    // Style 2 white balance button tap (CameraScreen
+    // owns the behaviour: enable manual WB if needed and
+    // pop the temperature gauge open).
+    var onWBButtonTap: () -> Void
     var bottomSafeInset: CGFloat
 
     @Binding var isZoomSliderExpanded: Bool
@@ -112,19 +116,12 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
     // Control layout schema (Jared, 2026-12-21; the
     // picker lives in Settings below Debug view):
     // Style 1 = the current layout, Style 2 = the focus
-    // and lens buttons move into this footer, flanking
-    // the shutter (focus above the swap button, lens
-    // above the roll thumbnail, both centred vertically
-    // on the shutter).
+    // and white balance buttons move into this footer,
+    // flanking the shutter (focus above the swap button,
+    // white balance above the roll thumbnail, both
+    // centred vertically on the shutter).
     @AppStorage("settings.controlLayout") private var controlLayout: Int = 1
 
-    /// The footer lens button's label: the current zoom
-    /// factor, formatted like the tool stack's zoom
-    /// button (1.0x, 2.5x, 24x).
-    private var footerZoomLabel: String {
-        let z = camera.currentZoomLevel
-        return z >= 10 ? "\(Int(z.rounded()))x" : String(format: "%.1fx", z)
-    }
 
     private var isDeveloping: Bool {
         // TODO: DELETE WHEN DONE - If debug toggle is on, always show glow
@@ -416,20 +413,20 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
                         }
                     )
                     .allowsHitTesting(!camera.isCaptureCooldownActive)
-                    // Style 2 only: the focus and lens
-                    // buttons flank the shutter, centred
-                    // vertically on it - focus on the
+                    // Style 2 only: the white balance
+                    // and focus buttons flank the shutter,
+                    // centred vertically on it - white
+                    // balance on the left, directly above
+                    // the roll thumbnail; focus on the
                     // right, directly above the swap
-                    // button in the row below; lens on
-                    // the left, directly above the roll
-                    // thumbnail. They hide while recording
-                    // (the shutter stays - it is the stop
-                    // control); the whole row already
-                    // fades out while the stock grid is
-                    // open.
+                    // button in the row below. They hide
+                    // while recording (the shutter stays -
+                    // it is the stop control); the whole
+                    // row already fades out while the
+                    // stock grid is open.
                     if controlLayout == 2 {
                         HStack {
-                            footerLensButton
+                            footerWBButton
                             Spacer()
                             footerFocusButton
                         }
@@ -491,28 +488,33 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
         camera.switchCamera()
     }
 
-    /// Style 2 lens button (footer, left of the shutter,
-    /// above the roll thumbnail): the live zoom factor in
-    /// the footer's glass-and-metal chrome, matching the
-    /// swap button. Tap cycles the lenses - the same
-    /// action the tool stack's zoom button performs under
-    /// Style 1. (The lens gauge menu stays with the
-    /// stack for now; Style 2's own lens menu is a later
-    /// step, like the radial focus menu.)
+    /// Style 2 white balance button (footer, left of
+    /// the shutter, above the roll thumbnail): text
+    /// only, like the focus button on the right. "AWB"
+    /// in white while white balance is auto; tapping
+    /// switches to manual and pops the temperature
+    /// gauge open on the viewfinder's left edge (the
+    /// wiring is CameraScreen's - see onWBButtonTap);
+    /// once a temperature is picked and the gauge has
+    /// closed, the label reads the temperature
+    /// ("5600K") in the selected yellow, and tapping
+    /// again reopens the gauge. The Auto option stays
+    /// inside the gauge as its A detent, as before
+    /// (Jared, 2026-12-21).
     @ViewBuilder
-    private var footerLensButton: some View {
+    private var footerWBButton: some View {
         Button {
             let generator = UIImpactFeedbackGenerator(style: .medium)
             generator.prepare()
             generator.impactOccurred()
-            camera.cycleLens()
+            onWBButtonTap()
         } label: {
             Group {
                 if #available(iOS 18.0, *) {
                     GlassContainer(in: Circle(), level: .clear) {
-                        Text(footerZoomLabel)
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(.white)
+                        Text(wbButtonLabel)
+                            .font(.system(size: camera.manualWBEnabled ? 11 : 14, weight: .semibold))
+                            .foregroundStyle(camera.manualWBEnabled ? Color.yellow : Color.white)
                             .frame(width: 46, height: 46, alignment: .center)
                             .rotationEffect(rotationAngle)
                             .animation(.easeInOut, value: rotationAngle)
@@ -520,9 +522,9 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
                 } else {
                     ZStack {
                         Circle().fill(.ultraThinMaterial)
-                        Text(footerZoomLabel)
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(.white)
+                        Text(wbButtonLabel)
+                            .font(.system(size: camera.manualWBEnabled ? 11 : 14, weight: .semibold))
+                            .foregroundStyle(camera.manualWBEnabled ? Color.yellow : Color.white)
                             .rotationEffect(rotationAngle)
                             .animation(.easeInOut, value: rotationAngle)
                     }
@@ -537,10 +539,16 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
             }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Zoom")
+        .accessibilityLabel(camera.manualWBEnabled ? "White balance \(wbButtonLabel)" : "Auto white balance")
         .frame(width: 46, height: 46)
         .contentShape(Rectangle())
         .frame(width: 56, height: 56)
+    }
+
+    /// The white balance button's text: AWB at rest,
+    /// the locked temperature once manual.
+    private var wbButtonLabel: String {
+        camera.manualWBEnabled ? "\(Int(camera.wbTemperature.rounded()))K" : "AWB"
     }
 
     /// Style 2 focus button (footer, right of the

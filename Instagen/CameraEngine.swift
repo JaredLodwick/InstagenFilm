@@ -505,7 +505,11 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
         // photo comes out as if shot fast (Jared's 1-second
         // test, 2026-12-19: tack-sharp). In custom exposure
         // mode, the dialled settings rule.
-        if let device, device.exposureMode == .custom {
+        // The flag, not the mode: the film pin also
+        // reports .custom, and a pinned-auto capture keeps
+        // its stabilization - only a genuinely dialled
+        // exposure disables it.
+        if let device, manualExposureActive {
             settings.isAutoStillImageStabilizationEnabled = false
         }
 
@@ -1309,15 +1313,75 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
             if device.isFocusModeSupported(.continuousAutoFocus) {
                 device.focusMode = .continuousAutoFocus
             }
-            if device.isExposureModeSupported(.continuousAutoExposure) {
-                device.exposureMode = .continuousAutoExposure
-            }
+            // Auto exposure starts film-pinned (the ISO
+            // is the loaded stock's rating; the duration
+            // floats). If a manual exposure was somehow
+            // in force, the orchestrator re-applies it
+            // after activation, as it does on lens
+            // switches.
+            applyFilmPinnedExposureLocked(device)
             device.isSubjectAreaChangeMonitoringEnabled = true
             device.unlockForConfiguration()
         } catch { }
     }
 
     // MARK: Manual controls
+
+    /// The loaded film's rated ISO (set by the
+    /// orchestrator whenever the stock changes). Auto
+    /// exposure in this camera is film-pinned: custom
+    /// exposure mode with the duration left current - the
+    /// device keeps metering the shutter time - and the
+    /// ISO held at the film's rating, the way a film
+    /// camera exposes (Jared, 2026-12-21).
+    private(set) var filmISO: Float = 160
+
+    /// True only while a genuinely dialled manual
+    /// exposure is in force (setManualExposure). The
+    /// film pin also reports exposureMode == .custom, so
+    /// every "is the user holding exposure manually"
+    /// branch keys on this flag instead - tap metering,
+    /// the AE lock and the capture stabilization rule
+    /// all treat the pin as the auto system it is.
+    private var manualExposureActive = false
+
+    /// Apply the film-pinned auto exposure to a device
+    /// whose configuration lock the caller already
+    /// holds: the ISO pinned to the film's rating
+    /// (clamped to the active format's range), the
+    /// duration left current so metering keeps running.
+    /// Falls back to plain continuous auto on hardware
+    /// without custom exposure.
+    private func applyFilmPinnedExposureLocked(_ device: AVCaptureDevice) {
+        guard device.isExposureModeSupported(.custom) else {
+            if device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposureMode = .continuousAutoExposure
+            }
+            return
+        }
+        let iso = min(max(filmISO, device.activeFormat.minISO), device.activeFormat.maxISO)
+        device.setExposureModeCustom(duration: AVCaptureExposureDurationCurrent,
+                                     iso: iso, completionHandler: nil)
+    }
+
+    /// Set the loaded film's rated ISO. On the auto path
+    /// the pin re-applies immediately; on the manual
+    /// path the orchestrator re-applies the manual
+    /// exposure with the new ISO (it owns the dialled
+    /// duration).
+    func setFilmISO(_ iso: Float) {
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            filmISO = iso
+            guard !manualExposureActive,
+                  let device = currentVideoDeviceInput?.device else { return }
+            do {
+                try device.lockForConfiguration()
+                applyFilmPinnedExposureLocked(device)
+                device.unlockForConfiguration()
+            } catch { }
+        }
+    }
 
     /// A snapshot of the active device's manual-control state
     /// and ranges, read by the orchestrator for the manual
@@ -1377,6 +1441,7 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
     func setManualExposure(iso: Float, seconds: Double) {
         sessionQueue.async { [weak self] in
             guard let device = self?.currentVideoDeviceInput?.device else { return }
+            self?.manualExposureActive = true
             let format = device.activeFormat
             let clampedISO = min(max(iso, format.minISO), format.maxISO)
             let durationRange = Self.exposureDurationRange(for: format)
@@ -1394,13 +1459,16 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
         }
     }
 
+    /// "Auto" exposure: the film-pinned form - the
+    /// loaded stock's ISO held, the shutter duration
+    /// left to the device's metering.
     func setAutoExposure() {
         sessionQueue.async { [weak self] in
-            guard let device = self?.currentVideoDeviceInput?.device,
-                  device.isExposureModeSupported(.continuousAutoExposure) else { return }
+            guard let self, let device = self.currentVideoDeviceInput?.device else { return }
+            manualExposureActive = false
             do {
                 try device.lockForConfiguration()
-                device.exposureMode = .continuousAutoExposure
+                applyFilmPinnedExposureLocked(device)
                 device.unlockForConfiguration()
             } catch { }
         }
@@ -1456,7 +1524,11 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
                     AppLogger.shared.log(.info, "Camera",
                         "tap focus: FOCUS HALF DECLINED - focusMode=\(device.focusMode.rawValue) (0 means locked) focusPOI=\(device.isFocusPointOfInterestSupported)")
                 }
-                if device.exposureMode != .custom,
+                // The film pin also reads as .custom, so
+                // the gate is the manual flag, not the
+                // mode: a tap still gets its one-shot
+                // meter at the point on the auto path.
+                if !manualExposureActive,
                    device.isExposurePointOfInterestSupported {
                     device.exposurePointOfInterest = devicePoint
                     if device.isExposureModeSupported(.autoExpose) {
@@ -1507,9 +1579,11 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
                    device.isFocusModeSupported(.continuousAutoFocus) {
                     device.focusMode = .continuousAutoFocus
                 }
-                if device.exposureMode == .autoExpose,
-                   device.isExposureModeSupported(.continuousAutoExposure) {
-                    device.exposureMode = .continuousAutoExposure
+                if device.exposureMode == .autoExpose {
+                    // Back to the film-pinned auto exposure
+                    // (not plain continuous - the ISO stays
+                    // the film's).
+                    applyFilmPinnedExposureLocked(device)
                 }
                 device.unlockForConfiguration()
                 AppLogger.shared.log(.info, "Camera",
@@ -1530,7 +1604,7 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
                    device.isFocusPointOfInterestSupported {
                     device.focusPointOfInterest = devicePoint
                 }
-                if device.exposureMode != .custom,
+                if self?.manualExposureActive != true,
                    device.isExposurePointOfInterestSupported {
                     device.exposurePointOfInterest = devicePoint
                 }
@@ -1538,7 +1612,7 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
                    device.isFocusModeSupported(.locked) {
                     device.focusMode = .locked
                 }
-                if device.exposureMode != .custom,
+                if self?.manualExposureActive != true,
                    device.isExposureModeSupported(.locked) {
                     device.exposureMode = .locked
                 }
@@ -1561,9 +1635,10 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
                    device.isFocusModeSupported(.continuousAutoFocus) {
                     device.focusMode = .continuousAutoFocus
                 }
-                if device.exposureMode == .locked,
-                   device.isExposureModeSupported(.continuousAutoExposure) {
-                    device.exposureMode = .continuousAutoExposure
+                if device.exposureMode == .locked {
+                    // Release to the film-pinned auto
+                    // exposure, like every auto restore.
+                    self?.applyFilmPinnedExposureLocked(device)
                 }
                 device.unlockForConfiguration()
             } catch { }
