@@ -19,6 +19,12 @@ extension Notification.Name {
     static let cameraShutterPressed = Notification.Name("CameraShutterPressed")
 }
 
+/// The phases of the viewfinder's vertical pan, routed
+/// to the open gauge's scrub while a menu is open.
+enum ViewfinderPanPhase {
+    case began, changed, ended
+}
+
 struct CameraPreview: UIViewRepresentable {
     let session: AVCaptureSession
     var viewFinderRect: CGRect = .zero
@@ -28,6 +34,15 @@ struct CameraPreview: UIViewRepresentable {
     /// Pinch on the viewfinder: true steps one lens up,
     /// false one lens down (the screen clamps, no cycling).
     var onPinchLens: ((Bool) -> Void)? = nil
+    /// True while any gauge menu is open: the up/down
+    /// swipes (gallery / settings) stand down, and a
+    /// vertical pan on the viewfinder scrubs the open
+    /// gauge instead (Jared, 2026-12-20).
+    var gaugeMenuOpen: Bool = false
+    /// The viewfinder pan while a gauge menu is open:
+    /// phase, vertical translation and vertical velocity
+    /// (points and points/sec, down positive).
+    var onGaugePan: ((ViewfinderPanPhase, CGFloat, CGFloat) -> Void)? = nil
     var onTap: (() -> Void)? = nil
     /// Tap-to-focus: receives the point in device coordinates
     /// (converted exactly by the preview layer) and in view
@@ -81,6 +96,15 @@ struct CameraPreview: UIViewRepresentable {
         let pinch = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePinch(_:)))
         pinch.cancelsTouchesInView = false
 
+        // Vertical pan: the open gauge's scrub surface.
+        // Its delegate keeps it dormant unless a gauge
+        // menu is open, so the swipes, taps and pinch are
+        // exactly as they were when no menu is up.
+        let gaugePan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleGaugePan(_:)))
+        gaugePan.maximumNumberOfTouches = 1
+        gaugePan.cancelsTouchesInView = false
+        gaugePan.delegate = context.coordinator
+
         view.addGestureRecognizer(left)
         view.addGestureRecognizer(right)
         view.addGestureRecognizer(up)
@@ -88,6 +112,7 @@ struct CameraPreview: UIViewRepresentable {
         view.addGestureRecognizer(tap)
         view.addGestureRecognizer(longPress)
         view.addGestureRecognizer(pinch)
+        view.addGestureRecognizer(gaugePan)
 
         return view
     }
@@ -97,15 +122,16 @@ struct CameraPreview: UIViewRepresentable {
         uiView.videoPreviewLayer.videoGravity = .resizeAspectFill
         context.coordinator.viewFinderRect = viewFinderRect
         context.coordinator.horizontalSwipesEnabled = horizontalSwipesEnabled
+        context.coordinator.gaugeMenuOpen = gaugeMenuOpen
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onSwipeUp: onSwipeUp, onSwipeDown: onSwipeDown, onPinchLens: onPinchLens, onTap: onTap,
+        Coordinator(onSwipeUp: onSwipeUp, onSwipeDown: onSwipeDown, onPinchLens: onPinchLens, onGaugePan: onGaugePan, onTap: onTap,
                     onFocusTap: onFocusTap, onLockTap: onLockTap)
     }
 
     @MainActor
-    final class Coordinator: NSObject {
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         // Cooldown between accepted swipes to ensure only one step per gesture sequence
         private var lastAcceptedSwipeTime: TimeInterval = 0
         private let minSwipeInterval: TimeInterval = 0.30 // 300 ms
@@ -113,6 +139,11 @@ struct CameraPreview: UIViewRepresentable {
         private let onSwipeUp: (() -> Void)?
         private let onSwipeDown: (() -> Void)?
         private let onPinchLens: ((Bool) -> Void)?
+        private let onGaugePan: ((ViewfinderPanPhase, CGFloat, CGFloat) -> Void)?
+        /// Mirrored from the representable on every
+        /// update: a gauge menu is open, so the up/down
+        /// swipes stand down and the pan may begin.
+        var gaugeMenuOpen: Bool = false
         /// One lens step per pinch, however far it travels.
         private var pinchStepped = false
         private let onTap: (() -> Void)?
@@ -121,12 +152,13 @@ struct CameraPreview: UIViewRepresentable {
         var viewFinderRect: CGRect = .zero
         var horizontalSwipesEnabled: Bool = true
 
-        init(onSwipeUp: (() -> Void)?, onSwipeDown: (() -> Void)?, onPinchLens: ((Bool) -> Void)?, onTap: (() -> Void)?,
+        init(onSwipeUp: (() -> Void)?, onSwipeDown: (() -> Void)?, onPinchLens: ((Bool) -> Void)?, onGaugePan: ((ViewfinderPanPhase, CGFloat, CGFloat) -> Void)?, onTap: (() -> Void)?,
              onFocusTap: ((CGPoint, CGPoint) -> Void)?,
              onLockTap: ((CGPoint, CGPoint) -> Void)?) {
             self.onSwipeUp = onSwipeUp
             self.onSwipeDown = onSwipeDown
             self.onPinchLens = onPinchLens
+            self.onGaugePan = onGaugePan
             self.onTap = onTap
             self.onFocusTap = onFocusTap
             self.onLockTap = onLockTap
@@ -148,7 +180,15 @@ struct CameraPreview: UIViewRepresentable {
                     return
                 }
             }
-            
+
+            // A gauge menu owns the vertical axis while
+            // it is open: the gallery / settings swipes
+            // stand down (the viewfinder pan scrubs the
+            // gauge instead).
+            if gesture.direction == .up || gesture.direction == .down {
+                guard !gaugeMenuOpen else { return }
+            }
+
             lastAcceptedSwipeTime = now
 
             switch gesture.direction {
@@ -190,6 +230,32 @@ struct CameraPreview: UIViewRepresentable {
                     pinchStepped = true
                     onPinchLens?(false)
                 }
+            default:
+                break
+            }
+        }
+
+        /// The pan exists only for the open gauge: with
+        /// no menu up it never begins, so the viewfinder's
+        /// other gestures are untouched.
+        nonisolated func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer is UIPanGestureRecognizer {
+                return MainActor.assumeIsolated { gaugeMenuOpen }
+            }
+            return true
+        }
+
+        @objc func handleGaugePan(_ gesture: UIPanGestureRecognizer) {
+            guard gaugeMenuOpen else { return }
+            let translationY = gesture.translation(in: gesture.view).y
+            let velocityY = gesture.velocity(in: gesture.view).y
+            switch gesture.state {
+            case .began:
+                onGaugePan?(.began, translationY, velocityY)
+            case .changed:
+                onGaugePan?(.changed, translationY, velocityY)
+            case .ended, .cancelled, .failed:
+                onGaugePan?(.ended, translationY, velocityY)
             default:
                 break
             }
@@ -598,6 +664,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     generator.prepare()
                     generator.impactOccurred()
                 }
+            }, gaugeMenuOpen: activeGauge != nil, onGaugePan: { phase, translationY, velocityY in
+                routeViewfinderPanToGauge(phase: phase, translationY: translationY, velocityY: velocityY)
             }, onTap: {
                 // A viewfinder tap dismisses an open gauge -
                 // pinned ones by design, and any other open
@@ -1343,6 +1411,30 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         // Release is an interaction: the gauge lingers
         // for the idle window, then auto-closes.
         scheduleGaugeAutoClose()
+    }
+
+    /// While a gauge menu is open, a vertical drag
+    /// anywhere on the viewfinder scrubs that gauge:
+    /// the same begin / scrub / end the notch, the stack
+    /// buttons and the ruler run, so the drag carries
+    /// the momentum release and the endpoint Auto flick
+    /// too - and the gallery / settings swipes stand
+    /// down for as long as the menu is up (Jared,
+    /// 2026-12-20).
+    private func routeViewfinderPanToGauge(phase: ViewfinderPanPhase, translationY: CGFloat, velocityY: CGFloat) {
+        guard let kind = activeGauge else { return }
+        switch phase {
+        case .began, .changed:
+            if !gaugeDragCaptured { beginGaugeDrag(kind) }
+            scrubGauge(kind, translationHeight: translationY)
+        case .ended:
+            guard gaugeDragCaptured else { return }
+            if kind == .grid || kind == .lens {
+                endGaugeDrag()
+            } else {
+                endManualDrag(kind: kind, velocityY: velocityY, fromRuler: false)
+            }
+        }
     }
 
     /// A manual gauge's drag ended. During the drag the
