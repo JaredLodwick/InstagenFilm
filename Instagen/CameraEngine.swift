@@ -1463,9 +1463,27 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
         var minExposureSeconds: Double
         var maxExposureSeconds: Double
         var lensPosition: Float
+        var minFocusDistance: Float
         var exposureBias: Float
         var minExposureBias: Float
         var maxExposureBias: Float
+    }
+
+    /// Closest focus per device type, anchoring the
+    /// manual focus distance readout's diopter model
+    /// (Jared, 2026-12-21). No API publishes this; the
+    /// anchors are the documented / commonly measured
+    /// minima - the ultra wide's 2 cm macro is Apple's
+    /// own published number. Virtual devices focus
+    /// through their wide constituent, so they fall
+    /// through to the wide anchor.
+    private static func minFocusDistanceMeters(for deviceType: AVCaptureDevice.DeviceType) -> Float {
+        switch deviceType {
+        case .builtInUltraWideCamera: return 0.02
+        case .builtInTelephotoCamera: return 1.2
+        case .builtInTrueDepthCamera: return 0.25
+        default: return 0.20
+        }
     }
 
     /// The exposure-duration range the active format
@@ -1494,6 +1512,7 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
             minExposureSeconds: durationRange.start.seconds,
             maxExposureSeconds: durationRange.end.seconds,
             lensPosition: device.lensPosition,
+            minFocusDistance: Self.minFocusDistanceMeters(for: device.deviceType),
             exposureBias: device.exposureTargetBias,
             minExposureBias: device.minExposureTargetBias,
             maxExposureBias: device.maxExposureTargetBias)
@@ -1639,6 +1658,10 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
                 }
                 return
             }
+            // A focus adopt owns the focus mode while it
+            // runs - stand down rather than restoring
+            // continuous under it (Jared, 2026-12-21).
+            if self.focusAdoptInFlight { return }
             do {
                 try device.lockForConfiguration()
                 if device.focusMode == .autoFocus,
@@ -1654,6 +1677,108 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
                     "tap focus: settled, continuous restored - lens=\(String(format: "%.3f", device.lensPosition)) focusMode=\(device.focusMode.rawValue) exposureMode=\(device.exposureMode.rawValue)")
             } catch { }
         }
+    }
+
+    /// Whether a focus adopt is in flight: the tap
+    /// restore stands down while one runs, so the two
+    /// settle-watchers never fight over the focus mode.
+    private var focusAdoptInFlight = false
+
+    /// Focus adopt for manual focus (Jared, 2026-12-21):
+    /// a one-shot autofocus at the point - with the
+    /// usual one-shot meter at the point alongside,
+    /// unless exposure is manual - run even though the
+    /// focus mode is locked. When the one-shot settles,
+    /// the completion receives the lens position it
+    /// found (the caller locks it in as the manual
+    /// value); if it never settles, nil (the caller
+    /// restores the previous position). Exposure is
+    /// left as the tap flow leaves it: continuous auto.
+    func adoptFocus(at devicePoint: CGPoint, completion: @escaping (Float?) -> Void) {
+        sessionQueue.async { [weak self] in
+            guard let self, let device = self.currentVideoDeviceInput?.device else {
+                completion(nil)
+                return
+            }
+            self.focusAdoptInFlight = true
+            do {
+                try device.lockForConfiguration()
+                if device.isFocusPointOfInterestSupported {
+                    device.focusPointOfInterest = devicePoint
+                    if device.isFocusModeSupported(.autoFocus) {
+                        device.focusMode = .autoFocus
+                    }
+                }
+                if !self.manualExposureActive,
+                   device.isExposurePointOfInterestSupported {
+                    device.exposurePointOfInterest = devicePoint
+                    if device.isExposureModeSupported(.autoExpose) {
+                        device.exposureMode = .autoExpose
+                    }
+                }
+                device.unlockForConfiguration()
+            } catch {
+                self.focusAdoptInFlight = false
+                completion(nil)
+                return
+            }
+            self.watchAdoptSettle(device: device, completion: completion)
+        }
+    }
+
+    /// The adopt's settle watch, on the tap restore's
+    /// discipline (a minimum dwell, then two consecutive
+    /// settled readings) with one addition: the lens
+    /// position itself must be stable between readings -
+    /// the adjusting flags alone can read settled while
+    /// the lens is still creeping.
+    private func watchAdoptSettle(device: AVCaptureDevice, attempt: Int = 0,
+                                  settledReadings: Int = 0, lastLens: Float? = nil,
+                                  completion: @escaping (Float?) -> Void) {
+        sessionQueue.asyncAfter(deadline: .now() + (attempt == 0 ? 1.0 : 0.4)) { [weak self] in
+            guard let self else { return }
+            // A device switch mid-adopt voids it.
+            guard self.currentVideoDeviceInput?.device == device else {
+                self.focusAdoptInFlight = false
+                completion(nil)
+                return
+            }
+            let lens = device.lensPosition
+            let stable = lastLens.map { abs(lens - $0) <= 0.002 } ?? false
+            if device.isAdjustingFocus || !stable {
+                if attempt < 9 {
+                    self.watchAdoptSettle(device: device, attempt: attempt + 1,
+                                          settledReadings: 0, lastLens: lens,
+                                          completion: completion)
+                } else {
+                    self.finishAdopt(device: device, found: nil, completion: completion)
+                }
+                return
+            }
+            if settledReadings < 1 {
+                self.watchAdoptSettle(device: device, attempt: attempt + 1,
+                                      settledReadings: settledReadings + 1, lastLens: lens,
+                                      completion: completion)
+                return
+            }
+            self.finishAdopt(device: device, found: lens, completion: completion)
+        }
+    }
+
+    private func finishAdopt(device: AVCaptureDevice, found: Float?,
+                             completion: @escaping (Float?) -> Void) {
+        // Leave exposure as the tap flow leaves it:
+        // continuous auto (the adopt's one-shot meter
+        // was the point's reading, now released).
+        do {
+            try device.lockForConfiguration()
+            if device.exposureMode == .autoExpose {
+                applyContinuousAutoExposureLocked(device)
+            }
+            device.unlockForConfiguration()
+        } catch { }
+        focusAdoptInFlight = false
+        completion(found)
     }
 
     /// Long-press lock: hold focus and exposure at a point.

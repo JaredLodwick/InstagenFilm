@@ -83,6 +83,8 @@ protocol CameraCoordinating: ObservableObject {
     @MainActor func applyManualFocus()
     @MainActor func setManualWBEnabled(_ enabled: Bool)
     @MainActor func applyManualWB()
+    @MainActor func adoptFocusDistance(at devicePoint: CGPoint)
+    @MainActor func focusDistanceText(_ position: Float, compact: Bool) -> String
     @MainActor func focusAndExpose(at devicePoint: CGPoint)
     @MainActor func lockFocusAndExposure(at devicePoint: CGPoint)
     @MainActor func unlockFocusAndExposure()
@@ -383,7 +385,66 @@ final class CameraOrchestrator: NSObject, CameraCoordinating {
     @MainActor
     func applyManualFocus() {
         guard manualFocusEnabled else { return }
+        // A hand on the slider supersedes a focus adopt
+        // still in flight.
+        focusAdoptGeneration += 1
         cameraEngine.setManualFocus(lensPosition: manualLensPosition)
+    }
+
+    private var focusAdoptGeneration = 0
+
+    /// Adopt the distance autofocus finds at a point
+    /// as the manual focus value (Jared, 2026-12-21 -
+    /// invoked only by a tap while the focus gauge is
+    /// open, where the tap's meaning is unambiguous).
+    /// A scrub or a mode change cancels it; if the
+    /// one-shot never settles, the previous position
+    /// is restored untouched.
+    @MainActor
+    func adoptFocusDistance(at devicePoint: CGPoint) {
+        guard manualFocusEnabled else { return }
+        focusAdoptGeneration += 1
+        let generation = focusAdoptGeneration
+        let prior = manualLensPosition
+        cameraEngine.adoptFocus(at: devicePoint) { [weak self] found in
+            Task { @MainActor in
+                guard let self, generation == self.focusAdoptGeneration,
+                      self.manualFocusEnabled else { return }
+                manualLensPosition = found ?? prior
+                applyManualFocus()
+            }
+        }
+    }
+
+    /// The focus distance a lens position stands for,
+    /// as a measurement (Jared, 2026-12-21) - the
+    /// percentage is gone. The model is the thin-lens
+    /// one every printed lens scale uses: focus power
+    /// (diopters) is linear in lens travel, so
+    /// distance = 1 / (maxDiopters x (1 - position)),
+    /// anchored on the active lens's closest focus
+    /// (the engine's table, read fresh so a lens
+    /// switch is honoured). An estimate, like a lens
+    /// barrel's printed scale; distances past ~20 m
+    /// read as infinity, and infinity's label is its
+    /// symbol.
+    @MainActor
+    func focusDistanceText(_ position: Float, compact: Bool) -> String {
+        if position >= 0.995 { return "∞" }
+        let minMeters = cameraEngine.manualControlState()?.minFocusDistance ?? 0.2
+        let maxDiopters = 1.0 / Double(minMeters)
+        let diopters = maxDiopters * (1.0 - Double(min(max(position, 0), 1)))
+        guard diopters > 0 else { return "∞" }
+        let meters = 1.0 / diopters
+        if meters >= 20 { return "∞" }
+        let gap = compact ? "" : " "
+        if meters < 1 {
+            return "\(Int((meters * 100).rounded()))\(gap)cm"
+        }
+        if meters < 9.95 {
+            return String(format: "%.1f\(gap)m", meters)
+        }
+        return "\(Int(meters.rounded()))\(gap)m"
     }
 
     @MainActor

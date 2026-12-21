@@ -579,8 +579,11 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
     /// Style 2 focus button (footer, right of the
     /// shutter, above the swap button): text only, like
     /// the white balance button on the left - "AF" in
-    /// white while autofocus is on, "M" in the house
-    /// orange once manual. Tapping engages manual focus
+    /// white while autofocus is on, the focus distance
+    /// as a measurement ("1.2m", or the infinity
+    /// symbol) in the house orange once manual (Jared,
+    /// 2026-12-21 - the "M" is gone, like the gauge's
+    /// percentage). Tapping engages manual focus
     /// and pops the focus gauge open on the viewfinder's
     /// RIGHT edge (the wiring is CameraScreen's - see
     /// onFocusButtonTap); the gauge's A detent - or a
@@ -592,8 +595,8 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
         Group {
                 if #available(iOS 18.0, *) {
                     GlassContainer(in: Circle(), level: .clear) {
-                        Text(camera.manualFocusEnabled ? "M" : "AF")
-                            .font(.system(size: 14, weight: .semibold))
+                        Text(camera.manualFocusEnabled ? camera.focusDistanceText(camera.manualLensPosition, compact: true) : "AF")
+                            .font(.system(size: camera.manualFocusEnabled ? 11 : 14, weight: .semibold))
                             .foregroundStyle(camera.manualFocusEnabled ? Color.orange : Color.white)
                             .frame(width: 46, height: 46, alignment: .center)
                             .rotationEffect(rotationAngle)
@@ -602,8 +605,8 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
                 } else {
                     ZStack {
                         Circle().fill(.ultraThinMaterial)
-                        Text(camera.manualFocusEnabled ? "M" : "AF")
-                            .font(.system(size: 14, weight: .semibold))
+                        Text(camera.manualFocusEnabled ? camera.focusDistanceText(camera.manualLensPosition, compact: true) : "AF")
+                            .font(.system(size: camera.manualFocusEnabled ? 11 : 14, weight: .semibold))
                             .foregroundStyle(camera.manualFocusEnabled ? Color.orange : Color.white)
                             .rotationEffect(rotationAngle)
                             .animation(.easeInOut, value: rotationAngle)
@@ -633,7 +636,7 @@ struct CameraFooterView<C: CameraCoordinating & ObservableObject>: View {
             onFocusButtonTap()
         }
         .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(camera.manualFocusEnabled ? "Manual focus" : "Autofocus")
+        .accessibilityLabel(camera.manualFocusEnabled ? "Manual focus, \(camera.focusDistanceText(camera.manualLensPosition, compact: false))" : "Autofocus")
         .frame(width: 46, height: 46)
         .contentShape(Rectangle())
         .frame(width: 56, height: 56)

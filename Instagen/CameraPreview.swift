@@ -732,7 +732,17 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     }
                 }
             }, onFocusTap: { devicePoint, viewPoint in
-                if gaugePinned { closeGauge() }
+                // With the focus gauge open in manual
+                // focus, a tap means "focus there": the
+                // one-shot autofocus runs at the point
+                // and the distance it finds becomes the
+                // manual value (Jared, 2026-12-21). The
+                // scoping is the point - everywhere else
+                // a tap in manual focus only meters, so
+                // a set distance is never overwritten by
+                // a metering tap.
+                let adoptFocus = activeGauge == .focus && camera.manualFocusEnabled
+                if gaugePinned && !adoptFocus { closeGauge() }
                 // A fresh tap releases a lock before re-aiming.
                 if camera.focusExposureLocked {
                     camera.unlockFocusAndExposure()
@@ -744,7 +754,16 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 let generator = UIImpactFeedbackGenerator(style: .light)
                 generator.prepare()
                 generator.impactOccurred()
-                camera.focusAndExpose(at: devicePoint)
+                if adoptFocus {
+                    // The adopt runs its own one-shot
+                    // meter at the point (unless exposure
+                    // is manual), so it replaces the
+                    // normal tap path wholesale here.
+                    camera.adoptFocusDistance(at: devicePoint)
+                    scheduleGaugeAutoClose()
+                } else {
+                    camera.focusAndExpose(at: devicePoint)
+                }
                 showReticle(at: viewPoint, locked: false)
             }, onLockTap: { devicePoint, viewPoint in
                 if camera.focusExposureLocked {
@@ -2087,9 +2106,11 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     }
 
     private func lensText(_ position: Float) -> String {
-        if position <= 0.02 { return "Closest" }
-        if position >= 0.98 { return "Infinity" }
-        return "\(Int((position * 100).rounded()))%"
+        // A measurement now, not a percentage (Jared,
+        // 2026-12-21): the orchestrator's diopter model
+        // turns the lens position into a distance, and
+        // infinity is the symbol.
+        camera.focusDistanceText(position, compact: false)
     }
 
     // A manual control's stack button, gesture-driven like
