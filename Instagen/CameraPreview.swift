@@ -1085,10 +1085,10 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// the bottom-left corner; Jared centred it the same
     /// evening) - the three manual systems as
     /// their own buttons (exposure, focus, white balance),
-    /// then print preview and zoom at the bottom. (The
-    /// capture grid left the stack on 2026-12-21 - it is a
-    /// picker inside the Layers menu now, in both layout
-    /// styles.)
+    /// then zoom at the bottom. (The capture grid and
+    /// the print preview toggle both left the stack on
+    /// 2026-12-21 - they live in the Layers menu now, in
+    /// both layout styles.)
     /// (Flash started the day at the stack's top and the
     /// histogram toggle under it; Jared moved flash back to
     /// the top toolbar's left corner and the histogram to
@@ -1139,29 +1139,6 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 gaugeButton(kind: .whiteBalance, systemImage: "thermometer.sun",
                             lit: camera.manualWBEnabled || activeGauge == .whiteBalance,
                             label: "White balance controls")
-                // Print preview toggle: the viewfinder shows the
-                // loaded stock's approximate print. On state
-                // (Jared, 2026-12-19): white frosted glass,
-                // black icon, and the close badge at the
-                // button's bottom-right corner - the shared
-                // GlassCircleButton isOn treatment. Nothing
-                // else in the stack hides while it is on.
-                GlassCircleButton(size: 44, isOn: printPreviewEnabled) {
-                    let generator = UIImpactFeedbackGenerator(style: .medium)
-                    generator.prepare()
-                    generator.impactOccurred()
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        printPreviewEnabled.toggle()
-                    }
-                } label: {
-                    Image(systemName: printPreviewEnabled ? "eye.fill" : "eye")
-                        .symbolRenderingMode(.hierarchical)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(printPreviewEnabled ? .black : .primary)
-                        .rotationEffect(rotationAngle)
-                        .animation(.easeInOut, value: rotationAngle)
-                }
-                .accessibilityLabel(printPreviewEnabled ? "Print preview on" : "Print preview off")
                 if controlLayout == 1 {
                     // Zoom / lens selection (Style 1 only -
                     // under Style 2 the lens button lives in
@@ -2293,20 +2270,44 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     } label: {
                         Label("Depth Map", systemImage: camera.layerMode == .depth ? "checkmark" : "cube.transparent")
                     }
+                    // Print preview (moved here from the
+                    // tool stack, Jared, 2026-12-21): a
+                    // check on / check off row like the
+                    // layers above it.
+                    Button {
+                        printPreviewEnabled.toggle()
+                    } label: {
+                        Label("Print Preview", systemImage: printPreviewEnabled ? "checkmark" : "eye")
+                    }
                     Divider()
-                    // Capture grid picker (moved here from
+                    // Capture grid options (moved here from
                     // the viewfinder tool stack, Jared,
                     // 2026-12-21 - in both layout styles):
-                    // the standard SwiftUI menu picker, a
-                    // submenu with the current style checked.
-                    // The grid gauge and its notch stream
-                    // stay in the gauge system, now
-                    // unreachable - this picker is the grid's
-                    // only control.
-                    Picker("Grid", selection: $captureGrid) {
-                        Text("Off").tag(0)
-                        Text("Rule of Thirds").tag(1)
-                        Text("Golden Ratio").tag(2)
+                    // folded into the menu itself as three
+                    // rows under a Grid header, the current
+                    // style checked - not a submenu (Jared's
+                    // follow-up the same day). The grid
+                    // gauge and its notch stream stay in
+                    // the gauge system, now unreachable -
+                    // these rows are the grid's only control.
+                    Section {
+                        Button {
+                            captureGrid = 0
+                        } label: {
+                            Label("Off", systemImage: captureGrid == 0 ? "checkmark" : "slash.circle")
+                        }
+                        Button {
+                            captureGrid = 1
+                        } label: {
+                            Label("Rule of Thirds", systemImage: captureGrid == 1 ? "checkmark" : "square.grid.3x3")
+                        }
+                        Button {
+                            captureGrid = 2
+                        } label: {
+                            Label("Golden Ratio", systemImage: captureGrid == 2 ? "checkmark" : "square.grid.3x3.fill")
+                        }
+                    } header: {
+                        Text("Grid")
                     }
                 } label: {
                     GlassContainer(in: Circle(), level: .clear) {
