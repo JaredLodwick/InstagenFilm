@@ -245,6 +245,17 @@ struct CameraPreview: UIViewRepresentable {
             return true
         }
 
+        /// The EV hold pairs the long-press with the
+        /// gauge pan: the press opens the EV gauge and
+        /// the same finger's drag scrubs it, so those
+        /// two recognizers may run together (Jared,
+        /// 2026-12-21). Every other pairing keeps the
+        /// default exclusivity.
+        nonisolated func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            (gestureRecognizer is UILongPressGestureRecognizer && otherGestureRecognizer is UIPanGestureRecognizer)
+                || (gestureRecognizer is UIPanGestureRecognizer && otherGestureRecognizer is UILongPressGestureRecognizer)
+        }
+
         @objc func handleGaugePan(_ gesture: UIPanGestureRecognizer) {
             guard gaugeMenuOpen else { return }
             let translationY = gesture.translation(in: gesture.view).y
@@ -484,11 +495,15 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // dismisses it).
     /// Which control the left-edge notch gauge is showing.
     enum GaugeKind {
-        case grid, exposure, iso, focus, whiteBalance, lens
+        case grid, exposure, iso, focus, whiteBalance, lens, ev
     }
     @State private var activeGauge: GaugeKind? = nil
     @State private var lastGaugeKind: GaugeKind = .grid
     @State private var gaugePinned = false
+    /// Which edge the EV gauge opened on - set by the
+    /// viewfinder hold that summoned it (Jared,
+    /// 2026-12-21): the side the finger pressed.
+    @State private var evGaugeOnRight = false
     @State private var gaugeFeedback = UISelectionFeedbackGenerator()
     // The snap-over pop: a small impact when a scrub
     // crosses between the Auto detent and the manual
@@ -743,6 +758,19 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     generator.prepare()
                     generator.impactOccurred()
                 }
+                // The same hold brings up the EV
+                // (brightness) slider (Jared, 2026-12-21):
+                // it pops up on whichever edge of the
+                // viewfinder the press landed, and the
+                // finger is already down on it - the
+                // viewfinder's gauge pan, now allowed to
+                // run alongside the long-press, scrubs it
+                // as the hold slides up or down, and the
+                // release ends the scrub like any gauge
+                // drag. This hold is how EV is reached;
+                // there is no EV button.
+                evGaugeOnRight = viewPoint.x >= width / 2
+                if activeGauge != .ev { openGauge(.ev, pinned: false) }
             })
             // The print preview replaces what the viewfinder SHOWS
             // when on; the raw layer stays mounted underneath for
@@ -1156,13 +1184,13 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     @ViewBuilder
     private func previewControlsOverlay(width: CGFloat, height: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat) -> some View {
         VStack(spacing: 8) {
-                // Manual exposure: its gauge is the
-                // shutter ruler with an Auto step below it.
-                // Lit while exposure is manual or its gauge
-                // is open.
-                gaugeButton(kind: .exposure, systemImage: "camera.aperture",
-                            lit: camera.manualExposureEnabled || activeGauge == .exposure,
-                            label: "Exposure controls")
+                // No shutter button (Jared, 2026-12-21,
+                // "for now"): brightness is the EV hold
+                // now - press and hold the viewfinder and
+                // the EV slider pops up on the pressed
+                // side. The shutter gauge machinery stays
+                // in the gauge system, unreachable, like
+                // the ISO gauge's.
                 // No ISO button (Jared, 2026-12-21, both
                 // layout styles): the ISO is the loaded
                 // film's rated ISO now - the engine pins it
@@ -1589,7 +1617,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         // Auto. A toss that merely ENDS at the endpoint
         // does not switch - it bounces inside the gauge
         // on momentum like any other flick.
-        if !gaugeIsAuto(kind),
+        if kind != .ev,
+           !gaugeIsAuto(kind),
            gaugeDragStartValue <= gaugeRange(kind).lowerBound + gaugePerNotch(kind) * 0.5,
            velocityY < -300 {
             gaugeScrubValue = nil
@@ -1806,9 +1835,11 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 // tension (a scoped exception to 1:1 -
                 // the tension IS the feeling of a boundary
                 // about to release). At 50pt of over-pull
-                // it snaps over into Auto.
+                // it snaps over into Auto. (EV has no
+                // Auto to snap to: its over-pull only
+                // strains and springs back.)
                 let overPull = CGFloat(range.lowerBound - raw) / CGFloat(scale)
-                if overPull >= 50 {
+                if overPull >= 50 && kind != .ev {
                     animateGaugeSwitch(kind, toAuto: true)
                     gaugeScrubValue = nil
                 } else {
@@ -1890,6 +1921,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     private func gaugeIsAuto(_ kind: GaugeKind) -> Bool {
         switch kind {
         case .exposure, .iso: return !camera.manualExposureEnabled
+        case .ev: return false   // EV has no Auto - its neutral is 0, mid-scale
         case .focus: return !camera.manualFocusEnabled
         case .whiteBalance: return !camera.manualWBEnabled
         case .grid: return captureGrid == 0
@@ -1903,6 +1935,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     private func gaugeValue(_ kind: GaugeKind) -> Double {
         switch kind {
         case .exposure: return log2(max(camera.manualShutterSeconds, 0.0001))
+        case .ev: return Double(camera.exposureBias)
         case .iso: return log2(max(Double(camera.manualISO), 1))
         case .focus: return Double(camera.manualLensPosition)
         case .whiteBalance: return Double(camera.wbTemperature)
@@ -1914,6 +1947,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     private func gaugeRange(_ kind: GaugeKind) -> ClosedRange<Double> {
         switch kind {
         case .exposure: return log2(camera.manualShutterRange.lowerBound)...log2(camera.manualShutterRange.upperBound)
+        case .ev: return max(-2.0, Double(camera.exposureBiasRange.lowerBound))...min(2.0, Double(camera.exposureBiasRange.upperBound))
         case .iso: return log2(Double(camera.manualISORange.lowerBound))...log2(Double(camera.manualISORange.upperBound))
         case .focus: return 0...1
         case .whiteBalance: return 2500...8000
@@ -1925,6 +1959,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     private func gaugePerNotch(_ kind: GaugeKind) -> Double {
         switch kind {
         case .exposure, .iso: return 1.0 / 3.0   // third-stops
+        case .ev: return 1.0 / 6.0               // sixth-stops over the +/-2 range
         case .focus: return 0.025   // 40 steps: a 200pt throw, for control (Jared, 2026-12-21)
         case .whiteBalance: return 50      // Kelvin
         case .grid: return 1
@@ -1935,6 +1970,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     private func gaugeMajorEvery(_ kind: GaugeKind) -> Int {
         switch kind {
         case .exposure, .iso: return 3           // full stops
+        case .ev: return 6                       // full stops
         case .focus: return 8                    // majors stay every 0.2 at the finer step
         case .whiteBalance: return 10      // 500K
         case .grid: return 1
@@ -1947,6 +1983,20 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     /// ruler's length both derive from these numbers,
     /// so the two can never drift apart (Jared,
     /// 2026-12-21).
+    /// Whether a gauge's contents seat on the RIGHT
+    /// edge: Style 2's focus gauge, and the EV gauge
+    /// when its summoning hold landed on the right
+    /// half (Jared, 2026-12-21). Everything else seats
+    /// left.
+    private func gaugeSeatOnRight(_ kind: GaugeKind) -> Bool {
+        kind == .ev ? evGaugeOnRight : (kind == .focus && controlLayout == 2)
+    }
+
+    /// The open (or last) gauge's notch side, for the
+    /// matte below - the same rule as the contents'
+    /// seat, keyed on the persisting kind.
+    private var gaugeOnRight: Bool { gaugeSeatOnRight(lastGaugeKind) }
+
     private func gaugeNotchOuterHalf(_ kind: GaugeKind) -> CGFloat {
         kind == .grid ? 110 : 155
     }
@@ -1974,7 +2024,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         case .exposure, .iso: camera.setManualExposureEnabled(!auto)
         case .focus: camera.setManualFocusEnabled(!auto)
         case .whiteBalance: camera.setManualWBEnabled(!auto)
-        case .grid, .lens: break
+        case .grid, .lens, .ev: break
         }
     }
 
@@ -1992,6 +2042,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         case .iso:
             camera.manualISO = Float(pow(2.0, clamped))
             camera.applyManualExposure()
+        case .ev:
+            camera.setExposureBias(Float(clamped))
         case .focus:
             camera.manualLensPosition = Float(clamped)
             camera.applyManualFocus()
@@ -2012,6 +2064,9 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 : "No grid"
         case .exposure:
             return gaugeIsAuto(kind) ? "Auto" : shutterText(camera.manualShutterSeconds)
+        case .ev:
+            let bias = Double(camera.exposureBias)
+            return abs(bias) < 0.05 ? "0" : String(format: "%+.1f", bias)
         case .iso:
             return gaugeIsAuto(kind) ? "Auto" : "\(Int(camera.manualISO.rounded()))"
         case .focus:
@@ -2221,7 +2276,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     perNotch: perNotch,
                     majorEvery: gaugeMajorEvery(kind),
                     dimmed: false,
-                    autoDetentGap: 7.2,
+                    autoDetentGap: kind == .ev ? nil : 7.2,   // EV has no A detent - 0 is its neutral, mid-scale
                     isAuto: gaugeIsAuto(kind),
                     // The tint is the cast the IMAGE
                     // takes at that setting, not the
@@ -2248,7 +2303,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     .frame(width: 44, height: 44)
                     .contentShape(Circle())
                     .offset(y: aOffset)
-                    .allowsHitTesting(aOffset < rulerLength / 2 - 26)
+                    .allowsHitTesting(kind != .ev && aOffset < rulerLength / 2 - 26)
                     .onTapGesture {
                         if gaugePinned {
                             // Select Auto (the switch itself
@@ -2267,12 +2322,13 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             .onChange(of: gaugeMomentumValue) { _, newValue in
                 if let newValue { applyMomentumValue(kind, newValue) }
             }
-            // Style 2's focus gauge mirrors to the RIGHT
-            // edge (Jared, 2026-12-21): the ruler itself
-            // is symmetric - centred bars, centred A - so
-            // only the seat moves; the scrub is vertical
-            // and unchanged, A detent still at the bottom.
-            .position(x: (kind == .focus && controlLayout == 2) ? width - 24 : 24, y: centerY)
+            // Some gauges mirror to the RIGHT edge
+            // (Style 2's focus gauge; the EV gauge on a
+            // right-side hold - gaugeSeatOnRight): the
+            // ruler itself is symmetric - centred bars,
+            // centred A - so only the seat moves; the
+            // scrub is vertical and unchanged.
+            .position(x: gaugeSeatOnRight(kind) ? width - 24 : 24, y: centerY)
             .zIndex(6)
             .allowsHitTesting(gaugePinned)
             .opacity(gaugeContentsOpacity)
@@ -2296,8 +2352,8 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             .font(.system(size: 16, weight: .bold, design: .rounded))
             .foregroundStyle(.white)
             .shadow(color: .black.opacity(0.45), radius: 3, x: 0, y: 1)
-            .frame(width: 180, alignment: (kind == .focus && controlLayout == 2) ? .trailing : .leading)
-            .position(x: (kind == .focus && controlLayout == 2) ? width - 150 : 60 + 90, y: centerY)
+            .frame(width: 180, alignment: gaugeSeatOnRight(kind) ? .trailing : .leading)
+            .position(x: gaugeSeatOnRight(kind) ? width - 150 : 60 + 90, y: centerY)
             .zIndex(6)
             .allowsHitTesting(false)
             .opacity(gaugeContentsOpacity)
@@ -2916,12 +2972,12 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 notchWidthFraction: 0.80,
                 outerHalfWidth: (isGaugeBottomNotchWidthExpanded || isZoomNotchWidthExpanded) ? 155 : 20,
                 innerHalfWidth: (isGaugeBottomNotchWidthExpanded || isZoomNotchWidthExpanded) ? 90 : 5,
-                leftNotchDepth: isGaugeNotchDepthExpanded && !(controlLayout == 2 && lastGaugeKind == .focus) ? 48 : 0,
-                leftOuterHalfHeight: isGaugeNotchWidthExpanded && !(controlLayout == 2 && lastGaugeKind == .focus) ? gaugeNotchOuterHalf(lastGaugeKind) : 20,
-                leftInnerHalfHeight: isGaugeNotchWidthExpanded && !(controlLayout == 2 && lastGaugeKind == .focus) ? gaugeNotchInnerHalf(lastGaugeKind) : 5,
-                rightNotchDepth: isGaugeNotchDepthExpanded && controlLayout == 2 && lastGaugeKind == .focus ? 48 : 0,
-                rightOuterHalfHeight: isGaugeNotchWidthExpanded && controlLayout == 2 && lastGaugeKind == .focus ? gaugeNotchOuterHalf(lastGaugeKind) : 20,
-                rightInnerHalfHeight: isGaugeNotchWidthExpanded && controlLayout == 2 && lastGaugeKind == .focus ? gaugeNotchInnerHalf(lastGaugeKind) : 5
+                leftNotchDepth: isGaugeNotchDepthExpanded && !gaugeOnRight ? 48 : 0,
+                leftOuterHalfHeight: isGaugeNotchWidthExpanded && !gaugeOnRight ? gaugeNotchOuterHalf(lastGaugeKind) : 20,
+                leftInnerHalfHeight: isGaugeNotchWidthExpanded && !gaugeOnRight ? gaugeNotchInnerHalf(lastGaugeKind) : 5,
+                rightNotchDepth: isGaugeNotchDepthExpanded && gaugeOnRight ? 48 : 0,
+                rightOuterHalfHeight: isGaugeNotchWidthExpanded && gaugeOnRight ? gaugeNotchOuterHalf(lastGaugeKind) : 20,
+                rightInnerHalfHeight: isGaugeNotchWidthExpanded && gaugeOnRight ? gaugeNotchInnerHalf(lastGaugeKind) : 5
             )
 
             viewFinderGuideOverlay(
