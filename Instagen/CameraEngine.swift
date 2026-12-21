@@ -1996,16 +1996,29 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
             let isLive = device.uniqueID == currentDevice.uniqueID
             let savedFormat = device.activeFormat
             var swappedIn = false
+            var probeInput: AVCaptureDeviceInput?
             if !isLive {
                 guard let liveInput = currentVideoDeviceInput,
-                      let probeInput = try? AVCaptureDeviceInput(device: device),
-                      session.canAddInput(probeInput) else {
-                    AppLogger.shared.log(.info, "PortraitProbe", "\(lens): depth-capable formats \(depthFormats.count)/\(device.formats.count) - could not take a turn as input; not swept")
+                      let candidate = try? AVCaptureDeviceInput(device: device) else {
+                    AppLogger.shared.log(.info, "PortraitProbe", "\(lens): depth-capable formats \(depthFormats.count)/\(device.formats.count) - could not build an input; not swept")
                     continue
                 }
+                // The canAdd check must come AFTER removing
+                // the live input: with it still added, the
+                // session refuses every second video input,
+                // so the first probe run (2026-12-20) checked
+                // first and every depth device was refused
+                // unswept - its HINGE line was void.
                 session.removeInput(liveInput)
-                session.addInput(probeInput)
-                swappedIn = true
+                if session.canAddInput(candidate) {
+                    session.addInput(candidate)
+                    probeInput = candidate
+                    swappedIn = true
+                } else {
+                    session.addInput(liveInput)
+                    AppLogger.shared.log(.info, "PortraitProbe", "\(lens): depth-capable formats \(depthFormats.count)/\(device.formats.count) - session refused the input even with the live one removed; not swept")
+                    continue
+                }
             }
             var joint: [String] = []
             var swept = 0
@@ -2033,8 +2046,7 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
                 ensureRawCapableFormat(for: device)
             } else {
                 _ = applyPhotoFormat(savedFormat, to: device)
-                if swappedIn, let liveInput = currentVideoDeviceInput,
-                   let probeInput = session.inputs.first(where: { ($0 as? AVCaptureDeviceInput)?.device.uniqueID == device.uniqueID }) {
+                if swappedIn, let liveInput = currentVideoDeviceInput, let probeInput {
                     session.removeInput(probeInput)
                     if session.canAddInput(liveInput) {
                         session.addInput(liveInput)
@@ -2043,8 +2055,8 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
                     }
                 }
             }
-            if !joint.isEmpty { hinge.append(lens) }
-            AppLogger.shared.log(.info, "PortraitProbe", "\(lens): depth-capable formats \(depthFormats.count)/\(device.formats.count), swept \(swept), ProRAW+depth joint formats \(joint.count): \(joint.isEmpty ? "none" : joint.joined(separator: "; "))")
+            if !joint.isEmpty { hinge.append("\(lens) [\(device.deviceType.rawValue)]") }
+            AppLogger.shared.log(.info, "PortraitProbe", "\(lens) [\(device.deviceType.rawValue)]: depth-capable formats \(depthFormats.count)/\(device.formats.count), swept \(swept), ProRAW+depth joint formats \(joint.count): \(joint.isEmpty ? "none" : joint.joined(separator: "; "))")
         }
         AppLogger.shared.log(.info, "PortraitProbe", "HINGE: ProRAW + depth together is offered by: \(hinge.isEmpty ? "NO device on this phone" : hinge.joined(separator: ", "))")
     }
