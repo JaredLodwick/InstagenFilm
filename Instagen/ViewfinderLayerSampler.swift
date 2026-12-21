@@ -59,21 +59,21 @@ final class ViewfinderLayerSampler: NSObject, AVCaptureVideoDataOutputSampleBuff
     /// (.right), and so on around the compass.
     private func exifOrientation() -> Int32 {
         let (angle, mirrored) = orientationProvider?() ?? (90, false)
-        let base: CGImagePropertyOrientation
-        switch angle {
-        case 90: base = .right
-        case 180: base = .down
-        case 270: base = .left
-        default: base = .up
+        let orientation: CGImagePropertyOrientation
+        switch (angle, mirrored) {
+        case (0, false): orientation = .up
+        case (0, true): orientation = .upMirrored
+        case (180, false): orientation = .down
+        case (180, true): orientation = .downMirrored
+        case (270, false): orientation = .left
+        case (270, true): orientation = .leftMirrored
+        case (_, true): orientation = .rightMirrored
+        default: orientation = .right
         }
-        guard mirrored else { return base.rawValue }
-        switch base {
-        case .up: return CGImagePropertyOrientation.upMirrored.rawValue
-        case .right: return CGImagePropertyOrientation.rightMirrored.rawValue
-        case .down: return CGImagePropertyOrientation.downMirrored.rawValue
-        case .left: return CGImagePropertyOrientation.leftMirrored.rawValue
-        default: return base.rawValue
-        }
+        // CGImagePropertyOrientation's raw value is
+        // UInt32; the CIImage API wants Int32 (the EXIF
+        // values are 1-8, so the bit pattern is the value).
+        return Int32(bitPattern: orientation.rawValue)
     }
 
     /// Render an oriented CIImage to a CGImage with its
