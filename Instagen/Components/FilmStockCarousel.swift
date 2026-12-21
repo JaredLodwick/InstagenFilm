@@ -77,6 +77,28 @@
 //  the crisp top layer (the hole removes its
 //  under-glass copy, which the layer replaces).
 //
+//  Dec 21, 2026, later: the layers split on release
+//  (Jared's recording: "the top label layers animate
+//  into the resting position but the bottom label
+//  stack is not animating - they all should always
+//  move at a one to one rate"). He was right: the
+//  pill's own text, the crisp top layer and the
+//  scrolling row were three renderings on three
+//  clocks (a static centered label, a preference-
+//  positioned copy, the ScrollView). The fix is
+//  structural: ONE moving text layer. The row now
+//  renders ABOVE the glass (the pill is glass only),
+//  in uniform semibold; the neighbours' dimming is
+//  a positional-free black shade with the pill cut
+//  out of it, laid over the row; the pill's label
+//  survives only as the width measurer and the
+//  grid's CLOSE text. The pill-sized hole the
+//  earlier Dec 21 build cut into the row's mask is
+//  gone - with a single layer there is nothing to
+//  double. `labelsVisible` remains as bookkeeping
+//  state in the gesture handlers but no longer
+//  gates any rendering.
+//
 //  Dec 17, 2026, second device pass - three fixes:
 //  - Crisp top label layer: the first re-port kept only the
 //    scrolling row UNDER the glass pill, so while dragging the
@@ -265,10 +287,31 @@ struct FilmStockCarousel: View {
                         )
                     }
 
-                // Layer 1: the scrolling labels. The ScrollView
-                // owns the geometry: scrollTo(anchor: .center)
-                // puts the selected label's center exactly on
-                // the container's center, under the pill.
+                // Layer 1: the glass pill, centered, UNDER
+                // the label row. The row renders above the
+                // glass, so the pill carries no text of its
+                // own while picking (its label survives only
+                // as the width measurer, and as the visible
+                // CLOSE text while the stock grid is open).
+                HStack {
+                    Spacer()
+                    pillView()
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+
+                // Layer 2: the scrolling labels - the ONLY
+                // moving text layer (Jared, 2026-12-21: every
+                // label layer must move 1:1 with the others,
+                // always). The ScrollView owns the geometry:
+                // scrollTo(anchor: .center) puts the selected
+                // label's center exactly on the container's
+                // center, inside the pill window. There is no
+                // second positional copy of the labels
+                // anywhere: the pill's label and the old
+                // crisp top layer were separate renderings
+                // that animated on their own clocks during
+                // the snap and visibly split from this row.
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: itemSpacing) {
@@ -284,23 +327,28 @@ struct FilmStockCarousel: View {
                                 // center, and churns the
                                 // preference stream the snap /
                                 // close scheduling listens to.
-                                // The highlight is color only
-                                // (the local original's row is
-                                // uniform-weight too).
+                                // Semibold throughout, matching
+                                // the pill labels of the original;
+                                // the highlight is color only -
+                                // orange for the centered stock
+                                // while the picker is active,
+                                // white otherwise. Neighbours
+                                // read dimmer through the shade
+                                // layer above, not their own
+                                // color, so color never has to
+                                // change with position.
                                 Text(item.base.displayName.uppercased())
-                                    .font(.system(size: 15, weight: .medium))
-                                    .foregroundStyle(isCentered ? Color.orange : Color.white.opacity(0.6))
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(isCentered && isPickerActive ? Color.orange : Color.white)
                                     .fixedSize(horizontal: true, vertical: false)
                                     .id(item.id)
                                     .background(geometryPreference(itemID: item.id))
                                     // Visible at rest as well as
                                     // expanded (the original's
                                     // row only hides for the
-                                    // stock grid): the mask
-                                    // below cuts a hole under
-                                    // the pill, so the centred
-                                    // label never doubles with
-                                    // the pill's own text, and
+                                    // stock grid): the centred
+                                    // label sits in the pill
+                                    // window above the glass, and
                                     // the neighbours peek out
                                     // from behind the pill's
                                     // edges inside the track.
@@ -346,32 +394,26 @@ struct FilmStockCarousel: View {
                     }
                 }
                 .mask(
-                    // The original's mask construction: the
-                    // track capsule with a horizontal edge
-                    // fade, MINUS a hole exactly the pill's
-                    // size in the centre (destinationOut in a
-                    // compositing group). The scrolling
-                    // labels show everywhere in the track
-                    // except under the glass pill - at rest
-                    // the neighbouring stocks peek from
-                    // behind the pill's edges, and while
-                    // expanded the centred label is carried
-                    // by the crisp layer above the glass
-                    // instead of showing through it.
-                    ZStack {
-                        Capsule()
+                    // The track capsule with a horizontal
+                    // edge fade: the row shows inside the
+                    // track's current width and nowhere else.
+                    Capsule()
+                        .frame(width: interpolatedMaskWidth, height: capsuleHeight)
+                        .mask(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0),
+                                    .init(color: .white, location: 0.15),
+                                    .init(color: .white, location: 0.85),
+                                    .init(color: .clear, location: 1)
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
                             .frame(width: interpolatedMaskWidth, height: capsuleHeight)
-                            .mask(
-                                LinearGradient(
-                                    stops: [
-                                        .init(color: .clear, location: 0),
-                                        .init(color: .white, location: 0.15),
-                                        .init(color: .white, location: 0.85),
-                                        .init(color: .clear, location: 1)
-                                    ],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                )
                                 .frame(width: interpolatedMaskWidth, height: capsuleHeight)
                             )
                         Capsule()
@@ -382,33 +424,27 @@ struct FilmStockCarousel: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 )
 
-                // Layer 2: the glass pill, centered. Its text
-                // hides while the picker is expanded - the
-                // centered scrolling label shows through the
-                // glass instead (the original's construction).
-                HStack {
-                    Spacer()
-                    pillView()
-                    Spacer()
+                // Layer 3: the dimming shade - a plain
+                // black capsule the size of the track with
+                // the pill's shape cut out of it, laid over
+                // the row. Labels outside the pill read
+                // dimmed; the label in the pill window
+                // stays at full strength. It carries no
+                // position of its own and never moves, so
+                // it cannot drift from the row (the 1:1
+                // rule above).
+                ZStack {
+                    Capsule()
+                        .fill(Color.black.opacity(0.4))
+                        .frame(width: interpolatedMaskWidth, height: capsuleHeight)
+                    Capsule()
+                        .frame(width: innerPillWidth, height: capsuleHeight)
+                        .blendMode(.destinationOut)
                 }
+                .compositingGroup()
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 .allowsHitTesting(false)
-
-                // Layer 3: the crisp label layer ON TOP of the
-                // glass (the GitHub original's third pill
-                // layer). While the picker is expanded, the
-                // labels sliding through the pill window are
-                // rendered a second time, above the glass, so
-                // the centered label reads crisp instead of
-                // smeared by the glass's refraction; a capsule
-                // mask narrower than the pill, blurred, feathers
-                // them out at the pill's edges. Positions come
-                // from the measured item centers - the same
-                // layout truth the under-glass row renders
-                // from - so the two copies stay registered.
-                if labelsVisible && !isMenuOpen {
-                    crispPillLabels(localCenterX: localCenterX)
-                }
-            }
+                .opacity(isMenuOpen ? 0 : 1)
             .coordinateSpace(name: "FilmCarouselLocal")
             .contentShape(Rectangle())
             // No .onTapGesture here: a tap on the container never
@@ -465,8 +501,14 @@ struct FilmStockCarousel: View {
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, capsuleSidePadding)
             .frame(height: capsuleHeight, alignment: .center)
-            .opacity(labelsVisible && !isMenuOpen ? 0 : 1)
-            .accessibilityHidden(labelsVisible && !isMenuOpen)
+            // Invisible while picking: the scrolling
+            // row's centered label, above the glass, is
+            // the pill's text now. This label still
+            // measures the text width that sizes the
+            // pill, and it is the visible text only in
+            // the stock grid's CLOSE state.
+            .opacity(isMenuOpen ? 1 : 0)
+            .accessibilityHidden(!isMenuOpen)
             .accessibilityLabel(isMenuOpen ? "Close film stocks" : "Loaded film")
             .background(
                 GeometryReader { geo in
@@ -481,37 +523,6 @@ struct FilmStockCarousel: View {
                         }
                 }
             )
-    }
-
-    /// The crisp top label layer (see Layer 3 in the body):
-    /// every label near the pill window, drawn above the
-    /// glass at its measured center, in the pill layers'
-    /// semibold style (centered stock orange, the rest
-    /// white). Text widths here cannot feed back into the
-    /// layout - positions come from the preference-measured
-    /// centers, never from these labels' own frames.
-    @ViewBuilder
-    private func crispPillLabels(localCenterX: CGFloat) -> some View {
-        ZStack {
-            ForEach(repeatedItems) { item in
-                if let center = itemCenters[item.id],
-                   abs(center - localCenterX) < innerPillWidth / 2 + 110 {
-                    Text(item.base.displayName.uppercased())
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(item.base == displayStock ? Color.orange : Color.white)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .position(x: center, y: capsuleHeight / 2)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .mask(
-            Capsule()
-                .frame(width: max(innerPillWidth - 34, 0), height: capsuleHeight)
-                .blur(radius: 8)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-        )
-        .allowsHitTesting(false)
     }
 
     // MARK: - Geometry preference (measured item centers)
