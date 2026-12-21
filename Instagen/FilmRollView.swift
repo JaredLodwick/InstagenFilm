@@ -199,10 +199,33 @@ struct FilmRollView: View {
 
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        Picker("Filter", selection: $stockFilter) {
-                            Text("All stocks").tag(nil as FilmStockID?)
-                            ForEach(presentStocks, id: \.self) { stock in
-                                Text(stock.displayName).tag(stock as FilmStockID?)
+                        // Plain buttons, not a Picker: the
+                        // Picker-in-Menu rendering draws its
+                        // rows twice while the menu's list
+                        // scrolls - every label ghosted a row
+                        // behind itself (Jared's recording,
+                        // 2026-12-20). Buttons with a checkmark
+                        // label on the current selection render
+                        // the identical menu without the
+                        // duplicated layer.
+                        Button {
+                            stockFilter = nil
+                        } label: {
+                            if stockFilter == nil {
+                                Label("All stocks", systemImage: "checkmark")
+                            } else {
+                                Text("All stocks")
+                            }
+                        }
+                        ForEach(presentStocks, id: \.self) { stock in
+                            Button {
+                                stockFilter = stock
+                            } label: {
+                                if stockFilter == stock {
+                                    Label(stock.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(stock.displayName)
+                                }
                             }
                         }
                     } label: {
