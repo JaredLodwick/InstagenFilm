@@ -360,7 +360,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // dismisses it).
     /// Which control the left-edge notch gauge is showing.
     enum GaugeKind {
-        case grid, exposure, iso, focus, whiteBalance
+        case grid, exposure, iso, focus, whiteBalance, lens
     }
     @State private var activeGauge: GaugeKind? = nil
     @State private var lastGaugeKind: GaugeKind = .grid
@@ -372,6 +372,13 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     @State private var gaugePopFeedback = UIImpactFeedbackGenerator(style: .medium)
     // Scrub captures, taken when a drag starts.
     @State private var gaugeDragStartGrid = 0
+    @State private var gaugeDragStartLens = 0
+    /// The lens gauge's selected option while it is open:
+    /// captured from the camera when the gauge opens or a
+    /// drag begins, then driven by the scrub and the pinned
+    /// taps (the camera's own lens index derives from the
+    /// live zoom factor and lags a scrub by a few frames).
+    @State private var gaugeLensSelection = 0
     @State private var gaugeDragStartValue = 0.0
     @State private var gaugeDragStartAuto = true
     @State private var gaugeDragCaptured = false
@@ -1004,21 +1011,59 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                         .foregroundStyle(printPreviewEnabled ? .black : .primary)
                 }
                 .accessibilityLabel(printPreviewEnabled ? "Print preview on" : "Print preview off")
-                // Zoom: the stack's bottom button; cycles
-                // the available lenses (the footer's old
-                // zoom pill - which also opened the
-                // continuous slider - was removed at Jared's
-                // direction, 2026-12-19).
-                GlassCircleButton(size: 44) {
+                // Zoom / lens selection: a multi-select,
+                // on the capture grid's pattern (Jared,
+                // 2026-12-20 - he asked for the lens control
+                // to use the same slider menu with the three
+                // options inside). The button shows the live
+                // zoom factor. Tap cycles the lenses. Press
+                // and drag grows the lens gauge's notch out
+                // of the viewfinder's left edge with the
+                // lens options inside it; the thumb stays
+                // down and scrubs vertically, about 64pt
+                // per step, the lens switching live;
+                // releasing closes the notch with the
+                // selection standing. Press and hold instead
+                // pins the notch open - tap an option to
+                // pick, or tap the viewfinder to dismiss.
+                // Gesture-driven rather than a Button, for
+                // the grid button's reason: a Button's own
+                // press handling swallows long-press
+                // gestures entirely.
+                GlassContainer(in: Circle(), level: .clear) {
+                    Text(zoomLabel)
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 44, height: 44)
+                }
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+                .onTapGesture {
                     let generator = UIImpactFeedbackGenerator(style: .medium)
                     generator.prepare()
                     generator.impactOccurred()
                     camera.cycleLens()
-                } label: {
-                    Text(zoomLabel)
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(.primary)
                 }
+                .gesture(
+                    DragGesture(minimumDistance: 12)
+                        .onChanged { value in
+                            if activeGauge != .lens { openGauge(.lens, pinned: false) }
+                            if !gaugeDragCaptured { beginGaugeDrag(.lens) }
+                            scrubGauge(.lens, translationHeight: value.translation.height)
+                        }
+                        .onEnded { _ in endGaugeDrag() }
+                )
+                .simultaneousGesture(
+                    LongPressGesture(minimumDuration: 0.3)
+                        .onEnded { _ in
+                            let generator = UIImpactFeedbackGenerator(style: .medium)
+                            generator.prepare()
+                            generator.impactOccurred()
+                            openGauge(.lens, pinned: true)
+                        }
+                )
+                .accessibilityElement(children: .ignore)
+                .accessibilityAddTraits(.isButton)
                 .accessibilityLabel("Zoom")
         }
         .padding(.leading, 12)
@@ -1064,6 +1109,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // MARK: - Gauge plumbing
 
     private func openGauge(_ kind: GaugeKind, pinned: Bool) {
+        if kind == .lens { gaugeLensSelection = camera.currentLensIndex }
         lastGaugeKind = kind
         gaugePinned = pinned
         gaugeContentsOpacity = 1
@@ -1152,6 +1198,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         gaugeMomentumToken = UUID()
         gaugeSwitchToAuto = nil
         gaugeDragStartGrid = captureGrid
+        gaugeDragStartLens = gaugeLensSelection
         gaugeDragStartValue = gaugeValue(kind)
         gaugeDragStartAuto = gaugeIsAuto(kind)
         gaugeLastNotch = notchIndex(kind, gaugeDragStartValue)
@@ -1315,6 +1362,23 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             }
             return
         }
+        if kind == .lens {
+            // The grid's discrete scrub, over the lens
+            // options: ~64pt per step, down = next lens,
+            // the lens itself switching live as the scrub
+            // crosses each step.
+            let count = camera.lensOptionCount
+            guard count > 0 else { return }
+            let position = CGFloat(gaugeDragStartLens) + translationHeight / 64
+            let scrubbed = min(count - 1, max(0, Int(position.rounded())))
+            if scrubbed != gaugeLensSelection {
+                gaugeLensSelection = scrubbed
+                camera.selectLens(at: scrubbed)
+                gaugeFeedback.selectionChanged()
+                gaugeFeedback.prepare()
+            }
+            return
+        }
         let dy = translationHeight
         let range = gaugeRange(kind)
         let scale = gaugeScale(kind)
@@ -1463,6 +1527,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         case .focus: return !camera.manualFocusEnabled
         case .whiteBalance: return !camera.manualWBEnabled
         case .grid: return captureGrid == 0
+        case .lens: return false
         }
     }
 
@@ -1476,6 +1541,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         case .focus: return Double(camera.manualLensPosition)
         case .whiteBalance: return Double(camera.wbTemperature)
         case .grid: return Double(captureGrid)
+        case .lens: return Double(gaugeLensSelection)
         }
     }
 
@@ -1486,6 +1552,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         case .focus: return 0...1
         case .whiteBalance: return 2500...8000
         case .grid: return 0...2
+        case .lens: return 0...Double(max(1, camera.lensOptionCount - 1))
         }
     }
 
@@ -1495,6 +1562,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         case .focus: return 0.05
         case .whiteBalance: return 50      // Kelvin
         case .grid: return 1
+        case .lens: return 1
         }
     }
 
@@ -1504,6 +1572,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         case .focus: return 4
         case .whiteBalance: return 10      // 500K
         case .grid: return 1
+        case .lens: return 1
         }
     }
 
@@ -1512,7 +1581,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         case .exposure, .iso: camera.setManualExposureEnabled(!auto)
         case .focus: camera.setManualFocusEnabled(!auto)
         case .whiteBalance: camera.setManualWBEnabled(!auto)
-        case .grid: break
+        case .grid, .lens: break
         }
     }
 
@@ -1536,12 +1605,14 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         case .whiteBalance:
             camera.wbTemperature = Float((clamped / 50).rounded() * 50)
             camera.applyManualWB()
-        case .grid: break
+        case .grid, .lens: break
         }
     }
 
     private func gaugeLabel(_ kind: GaugeKind) -> String {
         switch kind {
+        case .lens:
+            return lensOptionLabel(gaugeLensSelection)
         case .grid:
             return captureGrid == 1 ? "Rule of thirds"
                 : captureGrid == 2 ? "Golden ratio"
@@ -1638,12 +1709,64 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // selection's name, or the control's live value, rides
     // just right of the notch at the ruler's centre height.
     @ViewBuilder
+    /// The lens menu's options, in order: the zoom
+    /// presets' own labels on a virtual device (".5x",
+    /// "1x", "2x"), the physical cameras' labels otherwise.
+    private var lensOptions: [String] {
+        if !camera.zoomPresets.isEmpty {
+            return camera.zoomPresets.map { $0.label }
+        }
+        return camera.availableCameras.map { $0.label }
+    }
+
+    private func lensOptionLabel(_ index: Int) -> String {
+        let options = lensOptions
+        guard options.indices.contains(index) else { return zoomLabel }
+        return options[index]
+    }
+
+    /// One lens option inside the lens gauge's notch: the
+    /// preset's label, in the house selection orange when
+    /// it is the selected lens - the grid glyph treatment,
+    /// with text in place of a glyph.
+    @ViewBuilder
+    private func lensGaugeCell(index: Int) -> some View {
+        Text(lensOptionLabel(index))
+            .font(.system(size: 13, weight: .bold))
+            .foregroundStyle(index == gaugeLensSelection ? Color.orange : Color.white.opacity(0.85))
+            .frame(width: 44, height: 44)
+            .animation(.spring(response: 0.25, dampingFraction: 0.8), value: gaugeLensSelection)
+            .onTapGesture {
+                if gaugePinned {
+                    // Select and let it show - the idle
+                    // auto-close takes the gauge two
+                    // seconds after the tap.
+                    gaugeLensSelection = index
+                    camera.selectLens(at: index)
+                    gaugeFeedback.selectionChanged()
+                    gaugeFeedback.prepare()
+                    scheduleGaugeAutoClose()
+                }
+            }
+    }
+
     private func gaugeContents(kind: GaugeKind, width: CGFloat, viewFinderTop: CGFloat, viewFinderHeight: CGFloat) -> some View {
         let centerY = viewFinderTop + viewFinderHeight / 2
         if kind == .grid {
             VStack(spacing: 8) {
                 gridGaugeGlyph(style: 1)
                 gridGaugeGlyph(style: 2)
+            }
+            .position(x: 24, y: centerY)
+            .zIndex(6)
+            .allowsHitTesting(gaugePinned)
+            .opacity(gaugeContentsOpacity)
+            .transition(.opacity)
+        } else if kind == .lens {
+            VStack(spacing: 8) {
+                ForEach(lensOptions.indices, id: \.self) { index in
+                    lensGaugeCell(index: index)
+                }
             }
             .position(x: 24, y: centerY)
             .zIndex(6)

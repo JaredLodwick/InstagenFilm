@@ -51,6 +51,9 @@ protocol CameraCoordinating: ObservableObject {
     func switchCamera(to uniqueID: String)
     func switchCamera()
     func cycleLens()
+    var lensOptionCount: Int { get }
+    var currentLensIndex: Int { get }
+    func selectLens(at index: Int)
     func setZoomLevel(_ level: CGFloat)
 
     func startSession()
@@ -593,6 +596,13 @@ final class CameraOrchestrator: NSObject, CameraCoordinating {
 
     func cycleLens() {
         cameraEngine.cycleLens()
+    }
+
+    var lensOptionCount: Int { cameraEngine.lensOptionCount }
+    var currentLensIndex: Int { cameraEngine.currentLensIndex }
+
+    func selectLens(at index: Int) {
+        cameraEngine.selectLens(at: index)
     }
 
     func setZoomLevel(_ level: CGFloat) {

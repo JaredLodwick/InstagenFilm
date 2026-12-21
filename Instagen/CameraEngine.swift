@@ -1041,6 +1041,56 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
         }
     }
 
+    /// The lens stops the lens menu offers: the zoom
+    /// presets on a virtual device, the physical cameras
+    /// otherwise.
+    var lensOptionCount: Int {
+        isVirtualBackCamera ? zoomPresets.count : availableCameras.count
+    }
+
+    /// Where the camera currently sits among the lens
+    /// options: the preset nearest the live zoom factor,
+    /// or the last requested physical camera (a switch
+    /// lands asynchronously, so the requested lens is the
+    /// truth mid-switch - the same rule cycleLens uses).
+    var currentLensIndex: Int {
+        if isVirtualBackCamera {
+            let presets = zoomPresets
+            guard !presets.isEmpty else { return 0 }
+            return presets.enumerated()
+                .min(by: { abs($0.element.factor - currentZoomLevel) < abs($1.element.factor - currentZoomLevel) })?
+                .offset ?? 0
+        }
+        let currentID = lastRequestedCameraID ?? activeCameraID
+        return availableCameras.firstIndex(where: { $0.uniqueID == currentID }) ?? 0
+    }
+
+    /// Select a lens directly (the lens menu's scrub and
+    /// taps): the preset at the index on a virtual device,
+    /// the physical camera at the index otherwise.
+    func selectLens(at index: Int) {
+        if isVirtualBackCamera {
+            let presets = zoomPresets
+            guard presets.indices.contains(index) else { return }
+            let rawTarget = presets[index].factor * virtualWideZoomFactor
+            sessionQueue.async {
+                guard let device = self.currentVideoDeviceInput?.device else { return }
+                do {
+                    try device.lockForConfiguration()
+                    device.videoZoomFactor = max(device.minAvailableVideoZoomFactor,
+                                                  min(rawTarget, device.maxAvailableVideoZoomFactor))
+                    device.unlockForConfiguration()
+                } catch {
+                    AppLogger.shared.log(.error, "Camera", "Failed to set zoom factor: \(error)")
+                }
+            }
+        } else {
+            let cams = availableCameras
+            guard cams.indices.contains(index) else { return }
+            switchCamera(to: cams[index].uniqueID)
+        }
+    }
+
     /// Cycle through lens presets (virtual device) or physical cameras (legacy).
     func cycleLens() {
         if isVirtualBackCamera {
