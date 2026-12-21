@@ -531,7 +531,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 }
                 openRoll()
             }, onTap: {
-                if gaugePinned { closeGauge() }
+                if gaugePinned { AppLogger.shared.log(.info, "Gauge", "viewfinder tap closer"); closeGauge() }
                 if isZoomSliderExpanded {
                     zoomCloseTimer?.cancel()
                     zoomCloseTimer = nil
@@ -540,7 +540,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     }
                 }
             }, onFocusTap: { devicePoint, viewPoint in
-                if gaugePinned { closeGauge() }
+                if gaugePinned { AppLogger.shared.log(.info, "Gauge", "focus tap closer"); closeGauge() }
                 // A fresh tap releases a lock before re-aiming.
                 if camera.focusExposureLocked {
                     camera.unlockFocusAndExposure()
@@ -641,6 +641,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             // A camera switch resets the device to auto
             // everything; the manual state follows it.
             camera.resetManualControls()
+            AppLogger.shared.log(.info, "Gauge", "activeCameraID change teardown")
             activeGauge = nil
             gaugePinned = false
             reticlePoint = nil
@@ -1109,6 +1110,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     // MARK: - Gauge plumbing
 
     private func openGauge(_ kind: GaugeKind, pinned: Bool) {
+        AppLogger.shared.log(.info, "Gauge", "open \(kind) pinned=\(pinned)")
         if kind == .lens { gaugeLensSelection = camera.currentLensIndex }
         lastGaugeKind = kind
         gaugePinned = pinned
@@ -1128,6 +1130,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         gaugeCloseToken = token
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
             guard gaugeCloseToken == token, activeGauge != nil else { return }
+            AppLogger.shared.log(.info, "Gauge", "auto-close deadline kind=\(String(describing: activeGauge)) dragCaptured=\(gaugeDragCaptured)")
             if gaugeDragCaptured {
                 scheduleGaugeAutoClose()
                 return
@@ -1165,6 +1168,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     }
 
     private func closeGauge() {
+        AppLogger.shared.log(.info, "Gauge", "closeGauge kind=\(String(describing: activeGauge)) pinned=\(gaugePinned) dragCaptured=\(gaugeDragCaptured)")
         gaugeCloseToken = UUID()
         let token = gaugeCloseToken
         gaugeMomentumValue = nil
@@ -1735,6 +1739,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             .font(.system(size: 13, weight: .bold))
             .foregroundStyle(index == gaugeLensSelection ? Color.orange : Color.white.opacity(0.85))
             .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
             .animation(.spring(response: 0.25, dampingFraction: 0.8), value: gaugeLensSelection)
             .onTapGesture {
                 if gaugePinned {
