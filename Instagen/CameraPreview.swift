@@ -2305,6 +2305,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     majorEvery: gaugeMajorEvery(kind),
                     dimmed: false,
                     autoDetentGap: kind == .ev ? nil : 7.2,   // EV has no A detent - 0 is its neutral, mid-scale
+                    rotationAngle: rotationAngle,
                     isAuto: gaugeIsAuto(kind),
                     // The tint is the cast the IMAGE
                     // takes at that setting, not the
@@ -2315,8 +2316,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     // 2500K end draws blue, the 8000K end
                     // warm orange, matching what the
                     // preview does (Jared, 2026-12-19).
-                    detentTint: kind == .whiteBalance ? { KelvinScale.color(5500 * 5500 / $0) } : nil,
-                    rotationAngle: rotationAngle
+                    detentTint: kind == .whiteBalance ? { KelvinScale.color(5500 * 5500 / $0) } : nil
                 )
                 .frame(width: 32, height: rulerLength)
                 // The A itself is drawn inside the ruler's
