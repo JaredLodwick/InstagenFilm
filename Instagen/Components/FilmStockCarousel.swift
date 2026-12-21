@@ -414,15 +414,6 @@ struct FilmStockCarousel: View {
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 )
-                                .frame(width: interpolatedMaskWidth, height: capsuleHeight)
-                            )
-                        Capsule()
-                            .frame(width: innerPillWidth, height: capsuleHeight)
-                            .blendMode(.destinationOut)
-                    }
-                    .compositingGroup()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-                )
 
                 // Layer 3: the dimming shade - a plain
                 // black capsule the size of the track with
@@ -445,6 +436,7 @@ struct FilmStockCarousel: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 .allowsHitTesting(false)
                 .opacity(isMenuOpen ? 0 : 1)
+            }
             .coordinateSpace(name: "FilmCarouselLocal")
             .contentShape(Rectangle())
             // No .onTapGesture here: a tap on the container never
