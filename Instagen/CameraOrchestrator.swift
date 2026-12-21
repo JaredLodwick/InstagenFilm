@@ -451,6 +451,15 @@ final class CameraOrchestrator: NSObject, CameraCoordinating {
     func setManualWBEnabled(_ enabled: Bool) {
         manualWBEnabled = enabled
         if enabled {
+            // Adopt the balance the camera is running
+            // right now (Jared, 2026-12-21): the gauge
+            // opens where the white balance actually is,
+            // not at the stored default - the focus
+            // enable has always adopted the live lens
+            // position the same way.
+            if let state = cameraEngine.manualControlState() {
+                wbTemperature = min(8000, max(2500, state.whiteBalanceTemperature))
+            }
             applyManualWB()
         } else {
             cameraEngine.setAutoWhiteBalance()

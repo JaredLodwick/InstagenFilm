@@ -1464,6 +1464,7 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
         var maxExposureSeconds: Double
         var lensPosition: Float
         var minFocusDistance: Float
+        var whiteBalanceTemperature: Float
         var exposureBias: Float
         var minExposureBias: Float
         var maxExposureBias: Float
@@ -1513,6 +1514,11 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
             maxExposureSeconds: durationRange.end.seconds,
             lensPosition: device.lensPosition,
             minFocusDistance: Self.minFocusDistanceMeters(for: device.deviceType),
+            // The balance the device is running right
+            // now, read back from its current gains -
+            // in auto they track the live adjustment, in
+            // locked they are the locked gains.
+            whiteBalanceTemperature: device.temperatureAndTintValues(for: device.deviceWhiteBalanceGains).temperature,
             exposureBias: device.exposureTargetBias,
             minExposureBias: device.minExposureTargetBias,
             maxExposureBias: device.maxExposureTargetBias)

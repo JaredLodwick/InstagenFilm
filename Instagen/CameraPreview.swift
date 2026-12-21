@@ -573,6 +573,10 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
     @State private var gaugeDiscreteVelocity: Double = 0
     @State private var gaugeDiscreteLastTick = Date()
     @State private var gaugeDiscreteSamples: [(time: TimeInterval, value: Double)] = []
+    // The value a drag adopted when it crossed out of
+    // Auto mid-drag: the crossing's continuation is
+    // anchored there, not at the range minimum.
+    @State private var gaugeAutoCrossAnchor: Double? = nil
     @State private var gaugeMomentumToken = UUID()
     // Non-nil while an animated mode switch is travelling
     // (the stream springing between the minimum detent
@@ -1482,6 +1486,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         }
         gaugeDragStartValue = gaugeValue(kind)
         gaugeScrubSamples = [(time: Date().timeIntervalSinceReferenceDate, value: gaugeDragStartValue)]
+        gaugeAutoCrossAnchor = nil
         gaugeDragStartAuto = gaugeIsAuto(kind)
         gaugeLastNotch = notchIndex(kind, gaugeDragStartValue)
         gaugeDragCaptured = true
@@ -1703,7 +1708,14 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
             gaugeSetAuto(kind, true)
         } else {
             gaugeSetAuto(kind, false)
-            gaugeApply(kind, range.lowerBound)
+            // Land on the value the control adopted on
+            // engaging - the live lens position, the
+            // live white balance - not the range
+            // minimum (Jared, 2026-12-21: the gauge
+            // opens where the control already is). The
+            // A sits next to the minimum in the stream,
+            // but the switch's destination is the value.
+            gaugeApply(kind, gaugeValue(kind))
         }
         gaugePop()
         let token = UUID()
@@ -1712,7 +1724,7 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
         gaugeMomentumValue = start
         let destination = toAuto
             ? range.lowerBound - gaugePerNotch(kind) * 7.2
-            : range.lowerBound
+            : gaugeValue(kind)
         withAnimation(.spring(response: 0.45, dampingFraction: 0.78)) {
             gaugeMomentumValue = destination
         }
@@ -1979,9 +1991,12 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                     // cross over out of the A into the
                     // manual gauge (animated), then keep
                     // adjusting in the same drag, rising
-                    // from the minimum detent.
+                    // from the value the control adopted
+                    // on engaging (the live balance /
+                    // lens position), not the minimum.
                     animateGaugeSwitch(kind, toAuto: false)
-                    let value = min(range.upperBound, max(range.lowerBound, range.lowerBound + (dy - 50) * scale))
+                    gaugeAutoCrossAnchor = gaugeValue(kind)
+                    let value = min(range.upperBound, max(range.lowerBound, (gaugeAutoCrossAnchor ?? range.lowerBound) + (dy - 50) * scale))
                     gaugeApply(kind, value)
                     gaugeScrubValue = value
                     gaugeLastNotch = notchIndex(kind, value)
@@ -1996,8 +2011,9 @@ struct CameraScreen<C: CameraCoordinating & ObservableObject>: View {
                 }
             } else {
                 // Already crossed into the gauge in this
-                // drag - keep adjusting from the minimum.
-                let value = min(range.upperBound, max(range.lowerBound, range.lowerBound + (dy - 50) * scale))
+                // drag - keep adjusting from the crossing
+                // anchor (the adopted value).
+                let value = min(range.upperBound, max(range.lowerBound, (gaugeAutoCrossAnchor ?? range.lowerBound) + (dy - 50) * scale))
                 gaugeApply(kind, value)
                 gaugeScrubValue = value
                 let notch = notchIndex(kind, value)
