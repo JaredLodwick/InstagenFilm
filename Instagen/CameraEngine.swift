@@ -472,13 +472,23 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
                 let range = Self.exposureDurationRange(for: format)
                 let scaled = meteredDuration.seconds * Double(meteredISO / targetISO)
                 let clamped = min(max(scaled, range.start.seconds), range.end.seconds)
-                device.unlockForConfiguration()
+                // The custom call must be made WHILE the
+                // configuration lock is held: unlocking
+                // first raises an AVFoundation exception
+                // ("may not be called without first
+                // successfully gaining exclusive
+                // ownership") that no do/catch can catch -
+                // it crashed every capture (Jared's crash,
+                // read from his paused debugger,
+                // 2026-12-21). The first version of this
+                // pin unlocked one line too early.
                 device.setExposureModeCustom(
                     duration: CMTime(seconds: clamped, preferredTimescale: 1_000_000),
                     iso: targetISO) { [weak self] _ in
                     self?.capturePinApplied = true
                     self?.sessionQueue.async { self?.performCapture() }
                 }
+                device.unlockForConfiguration()
             } catch {
                 self.performCapture()
             }
