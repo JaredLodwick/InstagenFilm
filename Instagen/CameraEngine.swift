@@ -351,14 +351,6 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
                 // on video criteria and can land on a RAW-less format.
                 self.ensureRawCapableFormat(for: device)
 
-                // One-time joint census: can any device
-                // offer ProRAW and depth together (the
-                // portrait question)? Runs here, inside
-                // the configuration block and before the
-                // session starts, so its input rotations
-                // are invisible.
-                self.probeProRAWDepthSupport(currentDevice: device)
-
                 self.session.commitConfiguration()
 
                 if let device = self.currentVideoDeviceInput?.device {
@@ -481,17 +473,41 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
                 // it crashed every capture (Jared's crash,
                 // read from his paused debugger,
                 // 2026-12-21). The first version of this
-                // pin unlocked one line too early.
+                // pin unlocked one line too early; with
+                // that fixed, the completion-handler
+                // variant STILL raised the same exception
+                // in the same closure (second crash, same
+                // evening, debugger-verified), while
+                // setManualExposure - same queue, same
+                // lock discipline, nil handler - is the
+                // call shape that has always worked in
+                // this engine. So the pin now mirrors it
+                // exactly: nil handler, then poll for the
+                // mode to engage before shooting.
                 device.setExposureModeCustom(
                     duration: CMTime(seconds: clamped, preferredTimescale: 1_000_000),
-                    iso: targetISO) { [weak self] _ in
-                    self?.capturePinApplied = true
-                    self?.sessionQueue.async { self?.performCapture() }
-                }
+                    iso: targetISO, completionHandler: nil)
                 device.unlockForConfiguration()
+                self.waitForCapturePin(device: device, attempts: 0)
             } catch {
                 self.performCapture()
             }
+        }
+    }
+
+    /// Wait (on the session queue) for the capture
+    /// pin's custom exposure mode to engage, then
+    /// shoot. Bounded at ~0.5s: a pin that never
+    /// engages still shoots - a negative at the
+    /// metered ISO beats no negative at all.
+    private func waitForCapturePin(device: AVCaptureDevice, attempts: Int) {
+        if device.exposureMode == .custom || attempts >= 25 {
+            capturePinApplied = true
+            performCapture()
+            return
+        }
+        sessionQueue.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+            self?.waitForCapturePin(device: device, attempts: attempts + 1)
         }
     }
 
@@ -2231,114 +2247,6 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureSessionControlsDe
             AppLogger.shared.log(.error, "Camera", "activate: failed to set format during RAW probe: \(error)")
             return false
         }
-    }
-
-    private var portraitProbeDone = false
-
-    /// The portrait hinge (Jared, 2026-12-20): is there a
-    /// device + format on this phone that offers Apple
-    /// ProRAW and depth data delivery TOGETHER? The
-    /// depth-pipeline formats are a free format property
-    /// (supportedDepthDataFormats); photo depth delivery
-    /// itself is the photo output's verdict for the
-    /// applied format, and the ProRAW offer is modal -
-    /// both can only be
-    /// read for the session's CURRENT input device, with
-    /// the candidate format applied. So, once, during the
-    /// initial configuration (session not yet running):
-    /// every depth-capable device takes a brief turn as
-    /// the input while its depth formats are applied and
-    /// read, then everything is put back - the live
-    /// device's format is restored by re-running
-    /// ensureRawCapableFormat, the others by re-applying
-    /// the format each had. Verdicts land in the log
-    /// under "PortraitProbe".
-    private func probeProRAWDepthSupport(currentDevice: AVCaptureDevice) {
-        guard !portraitProbeDone else { return }
-        portraitProbeDone = true
-        let discovery = AVCaptureDevice.DiscoverySession(
-            deviceTypes: discoveryDeviceTypes,
-            mediaType: .video,
-            position: .unspecified
-        )
-        var hinge: [String] = []
-        for device in discovery.devices {
-            let lens = Self.lensName(for: device)
-            let depthFormats = device.formats.filter { !$0.supportedDepthDataFormats.isEmpty }
-            guard !depthFormats.isEmpty else {
-                AppLogger.shared.log(.info, "PortraitProbe", "\(lens): depth-capable formats 0/\(device.formats.count) - no photo depth on this device")
-                continue
-            }
-            // Photo-intent depth formats first; cap the
-            // sweep so a format-rich device stays quick.
-            let ordered = depthFormats.filter { Self.isPhotoIntentFormat($0) }
-                + depthFormats.filter { !Self.isPhotoIntentFormat($0) }
-            let isLive = device.uniqueID == currentDevice.uniqueID
-            let savedFormat = device.activeFormat
-            var swappedIn = false
-            var probeInput: AVCaptureDeviceInput?
-            if !isLive {
-                guard let liveInput = currentVideoDeviceInput,
-                      let candidate = try? AVCaptureDeviceInput(device: device) else {
-                    AppLogger.shared.log(.info, "PortraitProbe", "\(lens): depth-capable formats \(depthFormats.count)/\(device.formats.count) - could not build an input; not swept")
-                    continue
-                }
-                // The canAdd check must come AFTER removing
-                // the live input: with it still added, the
-                // session refuses every second video input,
-                // so the first probe run (2026-12-20) checked
-                // first and every depth device was refused
-                // unswept - its HINGE line was void.
-                session.removeInput(liveInput)
-                if session.canAddInput(candidate) {
-                    session.addInput(candidate)
-                    probeInput = candidate
-                    swappedIn = true
-                } else {
-                    session.addInput(liveInput)
-                    AppLogger.shared.log(.info, "PortraitProbe", "\(lens): depth-capable formats \(depthFormats.count)/\(device.formats.count) - session refused the input even with the live one removed; not swept")
-                    continue
-                }
-            }
-            var joint: [String] = []
-            var swept = 0
-            for format in ordered.prefix(16) {
-                guard applyPhotoFormat(format, to: device) else { continue }
-                swept += 1
-                // Photo depth support is not a format
-                // property (an earlier draft used a member
-                // that does not exist and failed the build,
-                // 2026-12-20): it is the photo OUTPUT's
-                // verdict for the format currently applied,
-                // read here alongside the ProRAW offer - the
-                // two together are the joint test.
-                let depthOK = photoOutput.isDepthDataDeliverySupported
-                let offered = rawPixelFormatTypes(proRAWMode: true)
-                let proRAW = offered.filter { !Self.bayerRawPixelFormatTypes.contains($0) }
-                if depthOK && !proRAW.isEmpty {
-                    let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-                    joint.append("\(dims.width)x\(dims.height) offers \(Self.rawInventoryDescription(proRAW))")
-                }
-            }
-            if isLive {
-                // Restore the live device exactly as the
-                // normal flow left it.
-                ensureRawCapableFormat(for: device)
-            } else {
-                _ = applyPhotoFormat(savedFormat, to: device)
-                if swappedIn, let liveInput = currentVideoDeviceInput, let probeInput {
-                    session.removeInput(probeInput)
-                    if session.canAddInput(liveInput) {
-                        session.addInput(liveInput)
-                    } else {
-                        AppLogger.shared.log(.error, "PortraitProbe", "\(lens): FAILED to restore the live input after the sweep")
-                    }
-                }
-            }
-            if !joint.isEmpty { hinge.append("\(lens) [\(device.deviceType.rawValue)]") }
-            AppLogger.shared.log(.info, "PortraitProbe", "\(lens) [\(device.deviceType.rawValue)]: depth-capable formats \(depthFormats.count)/\(device.formats.count), swept \(swept), ProRAW+depth joint formats \(joint.count): \(joint.isEmpty ? "none" : joint.joined(separator: "; "))")
-        }
-        AppLogger.shared.log(.info, "PortraitProbe", "HINGE: ProRAW + depth together is offered by: \(hinge.isEmpty ? "NO device on this phone" : hinge.joined(separator: ", "))")
     }
 
     /// Guarantee, as far as the hardware allows, that the active
